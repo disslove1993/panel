@@ -4,6 +4,7 @@ import http from "http";
 import https from "https";
 import path2 from "path";
 import fs2 from "fs";
+import crypto3 from "crypto";
 import multer from "multer";
 import { execSync, spawn } from "child_process";
 import { fileURLToPath as fileURLToPath2 } from "url";
@@ -12,6 +13,7 @@ import { fileURLToPath as fileURLToPath2 } from "url";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import crypto2 from "crypto";
 var __storeDir = (() => {
   try {
     return path.dirname(fileURLToPath(import.meta.url));
@@ -62,9 +64,16 @@ var DEFAULT_PLANS = [
     description: "\u062A\u0633\u062A \u0633\u0631\u0639\u062A \u0648 \u06A9\u06CC\u0641\u06CC\u062A \u0627\u062A\u0635\u0627\u0644 \u062F\u0631 \u0627\u067E\u0644\u06CC\u06A9\u06CC\u0634\u0646 \u0628\u0631\u0627\u06CC \u06A9\u0627\u0631\u0628\u0631\u0627\u0646 \u062A\u0627\u0632\u0647 \u062B\u0628\u062A\u200C\u0646\u0627\u0645 \u0634\u062F\u0647"
   }
 ];
+var DEFAULT_RESELLER_QUOTA_PACKAGES = [
+  { id: "rpack_100", title: "\u0628\u0633\u062A\u0647 \u06F1\u06F0\u06F0 \u06AF\u06CC\u06AF\u0627\u0628\u0627\u06CC\u062A \u0639\u0645\u062F\u0647", trafficGB: 100, priceTomans: 25e4, isPopular: false },
+  { id: "rpack_250", title: "\u0628\u0633\u062A\u0647 \u06F2\u06F5\u06F0 \u06AF\u06CC\u06AF\u0627\u0628\u0627\u06CC\u062A \u0639\u0645\u062F\u0647", trafficGB: 250, priceTomans: 575e3, isPopular: true },
+  { id: "rpack_500", title: "\u0628\u0633\u062A\u0647 \u06F5\u06F0\u06F0 \u06AF\u06CC\u06AF\u0627\u0628\u0627\u06CC\u062A \u0639\u0645\u062F\u0647", trafficGB: 500, priceTomans: 105e4, isPopular: false },
+  { id: "rpack_1000", title: "\u0628\u0633\u062A\u0647 \u06F1 \u062A\u0631\u0627\u0628\u0627\u06CC\u062A (\u06F1\u06F0\u06F0\u06F0 GB)", trafficGB: 1e3, priceTomans: 19e5, isPopular: false }
+];
 var DEFAULT_SETTINGS = {
   apiKey: "bridge_secret_key_2026",
-  adminPassword: "admin",
+  adminUsername: "admin",
+  adminPassword: "",
   defaultInboundId: 1,
   welcomeTokens: 1e3,
   freeTrialTrafficGB: 1,
@@ -73,6 +82,12 @@ var DEFAULT_SETTINGS = {
   sanaeiWebBasePath: "/",
   sanaeiUsername: "",
   sanaeiPassword: "",
+  sanaeiApiToken: "",
+  sanaeiTwoFactorCode: "",
+  sanaeiSessionCookie: "",
+  sanaeiCachedInbounds: [],
+  sanaeiLastError: "",
+  sanaeiLastSyncAt: 0,
   allowInsecure: true,
   zibalMerchant: "",
   zibalEnabled: true,
@@ -104,7 +119,9 @@ var DEFAULT_SETTINGS = {
       isExpired: false,
       createdAt: Date.now()
     }
-  ]
+  ],
+  resellerDefaultPricePerGB: 2500,
+  resellerQuotaPackages: DEFAULT_RESELLER_QUOTA_PACKAGES
 };
 var WALLET_PACKAGES = [
   {
@@ -155,7 +172,10 @@ var BridgeStoreManager = class {
           transactions: parsed.transactions || [],
           redeemedCodes: parsed.redeemedCodes || {},
           orders: parsed.orders || {},
-          cardOrders: parsed.cardOrders || {}
+          cardOrders: parsed.cardOrders || {},
+          resellers: parsed.resellers || {},
+          resellerQuotaOrders: parsed.resellerQuotaOrders || {},
+          resellerQuotaLogs: parsed.resellerQuotaLogs || []
         };
       }
     } catch (err) {
@@ -167,7 +187,10 @@ var BridgeStoreManager = class {
       transactions: [],
       redeemedCodes: {},
       orders: {},
-      cardOrders: {}
+      cardOrders: {},
+      resellers: {},
+      resellerQuotaOrders: {},
+      resellerQuotaLogs: []
     };
   }
   saveToDisk() {
@@ -305,6 +328,8 @@ var BridgeStoreManager = class {
       name: payload.name?.trim() || email.split("@")[0] || "User",
       tokens: initialTokens,
       deviceId: payload.deviceId || "",
+      ...payload.resellerId ? { resellerId: payload.resellerId } : {},
+      ...payload.resellerCode ? { resellerCode: payload.resellerCode } : {},
       registeredAt: now,
       lastActiveAt: now,
       subscription: {
@@ -550,6 +575,242 @@ var BridgeStoreManager = class {
       message: "\u0633\u0641\u0627\u0631\u0634 \u06A9\u0627\u0631\u062A \u0628\u0647 \u06A9\u0627\u0631\u062A \u0631\u062F \u0634\u062F."
     };
   }
+  // --- Resellers Management ---
+  generateUniqueResellerCode() {
+    for (let i = 0; i < 20; i++) {
+      const code = `RES-${crypto2.randomBytes(3).toString("hex").toUpperCase()}`;
+      if (!this.findResellerByCode(code)) {
+        return code;
+      }
+    }
+    return `RES-${Date.now().toString(36).toUpperCase()}`;
+  }
+  toPublicReseller(r) {
+    const { passwordHash: _ph, ...rest } = r;
+    const users = this.getResellerUsers(r.id);
+    const activeSubs = users.filter((u) => u.subscription?.status === "active").length;
+    const quotaRemainingGB = Math.max(0, Number(((r.quotaTotalGB || 0) - (r.quotaUsedGB || 0)).toFixed(2)));
+    return {
+      ...rest,
+      quotaRemainingGB,
+      usersCount: users.length,
+      activeSubscriptionsCount: activeSubs
+    };
+  }
+  getAllResellers() {
+    if (!this.data.resellers) return [];
+    return Object.values(this.data.resellers).sort((a, b) => b.createdAt - a.createdAt).map((r) => this.toPublicReseller(r));
+  }
+  findResellerById(id) {
+    if (!id || !this.data.resellers) return void 0;
+    return this.data.resellers[id];
+  }
+  findResellerByUsername(username) {
+    if (!username || !this.data.resellers) return void 0;
+    const clean = username.trim().toLowerCase();
+    return Object.values(this.data.resellers).find((r) => r.username.toLowerCase() === clean);
+  }
+  findResellerByCode(code) {
+    if (!code || !this.data.resellers) return void 0;
+    const clean = code.trim().toUpperCase();
+    return Object.values(this.data.resellers).find((r) => r.resellerCode.toUpperCase() === clean);
+  }
+  createReseller(payload) {
+    if (!this.data.resellers) this.data.resellers = {};
+    const now = Date.now();
+    const id = `res_${now}_${crypto2.randomBytes(2).toString("hex")}`;
+    const code = (payload.resellerCode || "").trim().toUpperCase() || this.generateUniqueResellerCode();
+    const initialPlans = this.getPlans().filter((p) => p.trafficGB > 0).map((p) => ({ ...p, id: `${id}_${p.id}` }));
+    const cleanAllowedIds = Array.isArray(payload.allowedInboundIds) ? Array.from(new Set(payload.allowedInboundIds.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0))) : [];
+    const account = {
+      id,
+      username: payload.username.trim().toLowerCase(),
+      passwordHash: payload.passwordHash,
+      displayName: payload.displayName.trim(),
+      brandName: payload.brandName.trim(),
+      resellerCode: code,
+      status: "active",
+      quotaTotalGB: Math.max(0, Number(payload.quotaTotalGB) || 0),
+      quotaUsedGB: 0,
+      pricePerGBTomans: payload.pricePerGBTomans !== void 0 ? Math.max(0, Number(payload.pricePerGBTomans) || 0) : this.data.settings.resellerDefaultPricePerGB || 2500,
+      notes: payload.notes || "",
+      allowedInboundIds: cleanAllowedIds,
+      plans: initialPlans,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.data.resellers[id] = account;
+    if (account.quotaTotalGB > 0) {
+      this.addResellerQuotaLog({
+        resellerId: account.id,
+        resellerBrandName: account.brandName,
+        type: "admin_grant",
+        deltaGB: account.quotaTotalGB,
+        balanceAfterGB: account.quotaTotalGB,
+        description: `\u062A\u062E\u0635\u06CC\u0635 \u0627\u0648\u0644\u06CC\u0647 ${account.quotaTotalGB} GB \u0647\u0646\u06AF\u0627\u0645 \u0633\u0627\u062E\u062A \u062D\u0633\u0627\u0628 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC`
+      });
+    }
+    this.saveToDisk();
+    return account;
+  }
+  updateReseller(id, patch) {
+    if (!this.data.resellers || !this.data.resellers[id]) return void 0;
+    this.data.resellers[id] = {
+      ...this.data.resellers[id],
+      ...patch,
+      updatedAt: Date.now()
+    };
+    this.saveToDisk();
+    return this.data.resellers[id];
+  }
+  deleteReseller(id) {
+    if (!this.data.resellers || !this.data.resellers[id]) return false;
+    delete this.data.resellers[id];
+    this.saveToDisk();
+    return true;
+  }
+  getResellerUsers(resellerId) {
+    return Object.values(this.data.users).filter((u) => u.resellerId === resellerId).sort((a, b) => b.registeredAt - a.registeredAt);
+  }
+  getResellerPlans(resellerId) {
+    const r = this.findResellerById(resellerId);
+    if (!r) return this.getPlans();
+    if (Array.isArray(r.plans) && r.plans.length > 0) {
+      return r.plans;
+    }
+    return this.getPlans();
+  }
+  saveResellerPlans(resellerId, plans) {
+    const r = this.findResellerById(resellerId);
+    if (!r) return [];
+    r.plans = plans;
+    r.updatedAt = Date.now();
+    this.saveToDisk();
+    return r.plans;
+  }
+  addResellerQuotaLog(item) {
+    if (!this.data.resellerQuotaLogs) this.data.resellerQuotaLogs = [];
+    const entry = {
+      id: `rlog_${Date.now()}_${crypto2.randomBytes(2).toString("hex")}`,
+      ...item,
+      createdAt: Date.now()
+    };
+    this.data.resellerQuotaLogs.unshift(entry);
+    if (this.data.resellerQuotaLogs.length > 1e3) {
+      this.data.resellerQuotaLogs = this.data.resellerQuotaLogs.slice(0, 1e3);
+    }
+    return entry;
+  }
+  getResellerQuotaLogs(resellerId) {
+    const list = this.data.resellerQuotaLogs || [];
+    if (!resellerId) return list;
+    return list.filter((l) => l.resellerId === resellerId);
+  }
+  adjustResellerQuota(resellerId, deltaGB, type, description) {
+    const r = this.findResellerById(resellerId);
+    if (!r) return { success: false, message: "\u062D\u0633\u0627\u0628 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." };
+    const nextTotal = Number(((r.quotaTotalGB || 0) + deltaGB).toFixed(2));
+    if (nextTotal < (r.quotaUsedGB || 0)) {
+      return { success: false, message: "\u062D\u062C\u0645 \u06A9\u0644 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0646\u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u062F \u06A9\u0645\u062A\u0631 \u0627\u0632 \u062D\u062C\u0645 \u0645\u0635\u0631\u0641\u200C\u0634\u062F\u0647 \u0641\u0639\u0644\u06CC \u0628\u0627\u0634\u062F." };
+    }
+    r.quotaTotalGB = nextTotal;
+    r.updatedAt = Date.now();
+    const balanceAfter = Math.max(0, Number((r.quotaTotalGB - (r.quotaUsedGB || 0)).toFixed(2)));
+    this.addResellerQuotaLog({
+      resellerId: r.id,
+      resellerBrandName: r.brandName,
+      type,
+      deltaGB,
+      balanceAfterGB: balanceAfter,
+      description
+    });
+    this.saveToDisk();
+    return { success: true, reseller: this.toPublicReseller(r) };
+  }
+  consumeResellerQuota(resellerId, trafficGB, userEmail, planName) {
+    const r = this.findResellerById(resellerId);
+    if (!r) return { success: false, message: "\u062D\u0633\u0627\u0628 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." };
+    const rem = Math.max(0, Number(((r.quotaTotalGB || 0) - (r.quotaUsedGB || 0)).toFixed(2)));
+    if (rem < trafficGB) {
+      return { success: false, message: "\u062D\u062C\u0645 \u0628\u0627\u0642\u06CC\u200C\u0645\u0627\u0646\u062F\u0647 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A." };
+    }
+    r.quotaUsedGB = Number(((r.quotaUsedGB || 0) + trafficGB).toFixed(2));
+    r.updatedAt = Date.now();
+    const balanceAfter = Math.max(0, Number((r.quotaTotalGB - r.quotaUsedGB).toFixed(2)));
+    this.addResellerQuotaLog({
+      resellerId: r.id,
+      resellerBrandName: r.brandName,
+      type: "user_purchase",
+      deltaGB: -trafficGB,
+      balanceAfterGB: balanceAfter,
+      description: `\u0641\u0631\u0648\u0634 \u0627\u0634\u062A\u0631\u0627\u06A9 \xAB${planName}\xBB \u0628\u0647 \u06A9\u0627\u0631\u0628\u0631 ${userEmail}`
+    });
+    this.saveToDisk();
+    return { success: true, reseller: this.toPublicReseller(r) };
+  }
+  getResellerQuotaPackages() {
+    if (!Array.isArray(this.data.settings.resellerQuotaPackages) || this.data.settings.resellerQuotaPackages.length === 0) {
+      this.data.settings.resellerQuotaPackages = [...DEFAULT_RESELLER_QUOTA_PACKAGES];
+    }
+    return this.data.settings.resellerQuotaPackages;
+  }
+  setResellerQuotaPackages(packages, defaultPricePerGB) {
+    this.data.settings.resellerQuotaPackages = packages;
+    if (defaultPricePerGB !== void 0 && Number.isFinite(defaultPricePerGB)) {
+      this.data.settings.resellerDefaultPricePerGB = Math.max(0, Number(defaultPricePerGB));
+    }
+    this.saveToDisk();
+  }
+  createResellerQuotaOrder(order) {
+    if (!this.data.resellerQuotaOrders) this.data.resellerQuotaOrders = {};
+    this.data.resellerQuotaOrders[order.id] = order;
+    this.saveToDisk();
+    return order;
+  }
+  getAllResellerQuotaOrders() {
+    if (!this.data.resellerQuotaOrders) return [];
+    return Object.values(this.data.resellerQuotaOrders).sort((a, b) => b.createdAt - a.createdAt);
+  }
+  getResellerQuotaOrders(resellerId) {
+    return this.getAllResellerQuotaOrders().filter((o) => o.resellerId === resellerId);
+  }
+  approveResellerQuotaOrder(orderId) {
+    const order = this.data.resellerQuotaOrders?.[orderId];
+    if (!order) return { success: false, message: "\u0633\u0641\u0627\u0631\u0634 \u062D\u062C\u0645 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." };
+    if (order.status === "approved") {
+      return { success: true, order, message: "\u0627\u06CC\u0646 \u0633\u0641\u0627\u0631\u0634 \u0642\u0628\u0644\u0627\u064B \u062A\u0627\u06CC\u06CC\u062F \u0634\u062F\u0647 \u0627\u0633\u062A." };
+    }
+    const adj = this.adjustResellerQuota(
+      order.resellerId,
+      order.trafficGB,
+      "order_approved",
+      `\u062A\u0627\u06CC\u06CC\u062F \u062E\u0631\u06CC\u062F \u0639\u0645\u062F\u0647 ${order.trafficGB} GB (\u0633\u0641\u0627\u0631\u0634 ${order.id})`
+    );
+    if (!adj.success) {
+      return { success: false, message: adj.message || "\u062E\u0637\u0627 \u062F\u0631 \u0634\u0627\u0631\u0698 \u0633\u0647\u0645\u06CC\u0647 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647" };
+    }
+    order.status = "approved";
+    order.reviewedAt = Date.now();
+    this.saveToDisk();
+    return {
+      success: true,
+      order,
+      reseller: adj.reseller,
+      message: `\u0633\u0641\u0627\u0631\u0634 \u062A\u0627\u06CC\u06CC\u062F \u0634\u062F \u0648 ${order.trafficGB} \u06AF\u06CC\u06AF\u0627\u0628\u0627\u06CC\u062A \u0628\u0647 \u0633\u0647\u0645\u06CC\u0647 \xAB${order.resellerBrandName}\xBB \u0627\u0636\u0627\u0641\u0647 \u06AF\u0631\u062F\u06CC\u062F.`
+    };
+  }
+  rejectResellerQuotaOrder(orderId, rejectionReason) {
+    const order = this.data.resellerQuotaOrders?.[orderId];
+    if (!order) return { success: false, message: "\u0633\u0641\u0627\u0631\u0634 \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." };
+    if (order.status === "approved") {
+      return { success: false, message: "\u0627\u0645\u06A9\u0627\u0646 \u0631\u062F \u0633\u0641\u0627\u0631\u0634 \u062A\u0627\u06CC\u06CC\u062F\u0634\u062F\u0647 \u0648\u062C\u0648\u062F \u0646\u062F\u0627\u0631\u062F." };
+    }
+    order.status = "rejected";
+    order.rejectionReason = rejectionReason || "\u067E\u0631\u062F\u0627\u062E\u062A \u062A\u0627\u06CC\u06CC\u062F \u0646\u0634\u062F.";
+    order.reviewedAt = Date.now();
+    this.saveToDisk();
+    return { success: true, order, message: "\u0633\u0641\u0627\u0631\u0634 \u062E\u0631\u06CC\u062F \u062D\u062C\u0645 \u0631\u062F \u0634\u062F." };
+  }
 };
 var bridgeStore = new BridgeStoreManager();
 
@@ -678,25 +939,104 @@ var sanaeiEngineRef = null;
 function registerSanaeiEngine(engine) {
   sanaeiEngineRef = engine;
 }
-async function getActiveSanaeiInbounds() {
-  if (!sanaeiEngineRef) return [];
+function filterInboundsForReseller(inbounds, allowedInboundIds) {
+  if (!Array.isArray(inbounds)) return [];
+  if (Array.isArray(allowedInboundIds) && allowedInboundIds.length > 0) {
+    const allowed = new Set(allowedInboundIds.map((n) => Number(n)));
+    return inbounds.filter((i) => allowed.has(Number(i.id)));
+  }
+  return inbounds;
+}
+async function authenticateFromSettings(settings = bridgeStore.getSettings()) {
+  if (!sanaeiEngineRef) {
+    throw new Error("\u0645\u0648\u062A\u0648\u0631 \u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u067E\u0646\u0644 \u062B\u0646\u0627\u06CC\u06CC \u062F\u0631 \u0633\u0631\u0648\u0631 \u0622\u0645\u0627\u062F\u0647 \u0646\u06CC\u0633\u062A.");
+  }
+  const baseConn = {
+    panelUrl: settings.sanaeiPanelUrl,
+    webBasePath: settings.sanaeiWebBasePath || "/",
+    username: settings.sanaeiUsername || "",
+    password: settings.sanaeiPassword || "",
+    apiToken: settings.sanaeiApiToken || "",
+    twoFactorCode: settings.sanaeiTwoFactorCode || "",
+    sessionCookie: settings.sanaeiSessionCookie || "",
+    allowInsecure: settings.allowInsecure ?? true
+  };
+  try {
+    const session = await sanaeiEngineRef.authenticatePanel(baseConn);
+    if (session?.cookie && session.cookie !== settings.sanaeiSessionCookie) {
+      bridgeStore.updateSettings({ sanaeiSessionCookie: session.cookie });
+    }
+    return session;
+  } catch (err) {
+    if (settings.sanaeiSessionCookie && settings.sanaeiSessionCookie.trim() && (settings.sanaeiUsername || settings.sanaeiPassword)) {
+      const fallbackSession = await sanaeiEngineRef.authenticatePanel({
+        panelUrl: settings.sanaeiPanelUrl,
+        webBasePath: settings.sanaeiWebBasePath || "/",
+        sessionCookie: settings.sanaeiSessionCookie.trim(),
+        allowInsecure: settings.allowInsecure ?? true
+      });
+      return fallbackSession;
+    }
+    throw err;
+  }
+}
+async function getActiveSanaeiInboundsDetailed() {
   const settings = bridgeStore.getSettings();
-  if (!settings.sanaeiPanelUrl || !settings.sanaeiPanelUrl.trim()) {
-    return [];
+  const panelUrl = (settings.sanaeiPanelUrl || "").trim();
+  const cached = Array.isArray(settings.sanaeiCachedInbounds) ? settings.sanaeiCachedInbounds : [];
+  if (!sanaeiEngineRef) {
+    return {
+      inbounds: cached,
+      configured: Boolean(panelUrl),
+      connected: false,
+      fromCache: cached.length > 0,
+      errorMessage: "\u0645\u0648\u062A\u0648\u0631 \u062B\u0646\u0627\u06CC\u06CC \u062F\u0631 \u0633\u0631\u0648\u0631 \u062B\u0628\u062A \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+      panelUrl
+    };
+  }
+  if (!panelUrl) {
+    return {
+      inbounds: [],
+      configured: false,
+      connected: false,
+      fromCache: false,
+      errorMessage: "\u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC \u0647\u0646\u0648\u0632 \u067E\u0646\u0644 \u062B\u0646\u0627\u06CC\u06CC (3X-UI) \u0631\u0627 \u0628\u0647 \u0633\u0631\u0648\u0631 \u0645\u062A\u0635\u0644 \u0646\u06A9\u0631\u062F\u0647 \u0627\u0633\u062A.",
+      panelUrl: ""
+    };
   }
   try {
-    const session = await sanaeiEngineRef.authenticatePanel({
-      panelUrl: settings.sanaeiPanelUrl,
-      webBasePath: settings.sanaeiWebBasePath,
-      username: settings.sanaeiUsername,
-      password: settings.sanaeiPassword,
-      allowInsecure: settings.allowInsecure
+    const session = await authenticateFromSettings(settings);
+    const inbounds = await sanaeiEngineRef.fetchInboundsFromPanel(session, settings.allowInsecure);
+    bridgeStore.updateSettings({
+      sanaeiCachedInbounds: Array.isArray(inbounds) ? inbounds : [],
+      sanaeiLastError: "",
+      sanaeiLastSyncAt: Date.now()
     });
-    return await sanaeiEngineRef.fetchInboundsFromPanel(session, settings.allowInsecure);
+    return {
+      inbounds: Array.isArray(inbounds) ? inbounds : [],
+      configured: true,
+      connected: true,
+      fromCache: false,
+      errorMessage: "",
+      panelUrl
+    };
   } catch (err) {
+    const errorMessage = err?.message || "\u062E\u0637\u0627 \u062F\u0631 \u062F\u0631\u06CC\u0627\u0641\u062A \u0627\u06CC\u0646\u200C\u0628\u0627\u0646\u062F\u0647\u0627 \u0627\u0632 \u067E\u0646\u0644 \u062B\u0646\u0627\u06CC\u06CC";
     console.error("Error fetching inbounds for bridge:", err);
-    return [];
+    bridgeStore.updateSettings({ sanaeiLastError: errorMessage });
+    return {
+      inbounds: cached,
+      configured: true,
+      connected: false,
+      fromCache: cached.length > 0,
+      errorMessage,
+      panelUrl
+    };
   }
+}
+async function getActiveSanaeiInbounds() {
+  const detailed = await getActiveSanaeiInboundsDetailed();
+  return detailed.inbounds;
 }
 async function provisionClientOnSanaei(params) {
   if (!sanaeiEngineRef) {
@@ -708,20 +1048,22 @@ async function provisionClientOnSanaei(params) {
       "\u0647\u0646\u0648\u0632 \u0647\u06CC\u0686 \u067E\u0646\u0644 \u062B\u0646\u0627\u06CC\u06CC (3X-UI) \u0628\u0647 \u0633\u06CC\u0633\u062A\u0645 \u0645\u062A\u0635\u0644 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0627\u0628\u062A\u062F\u0627 \u0627\u0632 \u0628\u062E\u0634 \xAB\u0627\u062A\u0635\u0627\u0644 \u067E\u0646\u0644 \u062B\u0646\u0627\u06CC\u06CC \u062C\u062F\u06CC\u062F\xBB \u0645\u0634\u062E\u0635\u0627\u062A \u0633\u0631\u0648\u0631 \u062B\u0646\u0627\u06CC\u06CC \u062E\u0648\u062F \u0631\u0627 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F."
     );
   }
-  const session = await sanaeiEngineRef.authenticatePanel({
-    panelUrl: settings.sanaeiPanelUrl,
-    webBasePath: settings.sanaeiWebBasePath,
-    username: settings.sanaeiUsername,
-    password: settings.sanaeiPassword,
-    allowInsecure: settings.allowInsecure
-  });
+  const session = await authenticateFromSettings(settings);
   const inbounds = await sanaeiEngineRef.fetchInboundsFromPanel(session, settings.allowInsecure);
   if (!inbounds || inbounds.length === 0) {
     throw new Error("\u0647\u06CC\u0686 \u0627\u06CC\u0646\u200C\u0628\u0627\u0646\u062F\u06CC \u062F\u0631 \u067E\u0646\u0644 \u062B\u0646\u0627\u06CC\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F.");
   }
   const clientProtocols = ["vless", "vmess", "trojan", "shadowsocks"];
+  const allowedSet = Array.isArray(params.allowedInboundIds) && params.allowedInboundIds.length > 0 ? new Set(params.allowedInboundIds.map((id) => Number(id))) : null;
   const requestedId = params.inboundId !== void 0 && params.inboundId !== null && Number(params.inboundId) > 0 ? Number(params.inboundId) : void 0;
-  let targetInbound = requestedId ? inbounds.find((i) => Number(i.id) === requestedId) : void 0;
+  if (requestedId && allowedSet && !allowedSet.has(requestedId)) {
+    throw new Error(`\u0627\u06CC\u0646\u200C\u0628\u0627\u0646\u062F \u0628\u0627 \u0634\u0646\u0627\u0633\u0647 #${requestedId} \u062F\u0631 \u0644\u06CC\u0633\u062A \u0627\u06CC\u0646\u200C\u0628\u0627\u0646\u062F\u0647\u0627\u06CC \u0645\u062C\u0627\u0632 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0642\u0631\u0627\u0631 \u0646\u062F\u0627\u0631\u062F.`);
+  }
+  const candidateInbounds = allowedSet ? inbounds.filter((i) => allowedSet.has(Number(i.id))) : inbounds;
+  if (allowedSet && candidateInbounds.length === 0) {
+    throw new Error("\u0647\u06CC\u0686 \u0627\u06CC\u0646\u200C\u0628\u0627\u0646\u062F \u0645\u062C\u0627\u0632\u06CC \u0628\u0631\u0627\u06CC \u0627\u06CC\u0646 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u062F\u0631 \u067E\u0646\u0644 \u062B\u0646\u0627\u06CC\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F.");
+  }
+  let targetInbound = requestedId ? candidateInbounds.find((i) => Number(i.id) === requestedId) : void 0;
   if (requestedId && params.strictInbound) {
     if (!targetInbound) {
       throw new Error(`\u0627\u06CC\u0646\u200C\u0628\u0627\u0646\u062F \u0628\u0627 \u0634\u0646\u0627\u0633\u0647 #${requestedId} \u062F\u0631 \u067E\u0646\u0644 \u062B\u0646\u0627\u06CC\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F.`);
@@ -736,22 +1078,22 @@ async function provisionClientOnSanaei(params) {
     }
   }
   if (!targetInbound) {
-    targetInbound = inbounds.find(
+    targetInbound = candidateInbounds.find(
       (i) => i.id === settings.defaultInboundId && i.enable && clientProtocols.includes(String(i.protocol || "").toLowerCase())
     );
   }
   if (!targetInbound) {
-    targetInbound = inbounds.find(
+    targetInbound = candidateInbounds.find(
       (i) => i.id === 4 && i.enable && clientProtocols.includes(String(i.protocol || "").toLowerCase())
     );
   }
   if (!targetInbound) {
-    targetInbound = inbounds.find(
+    targetInbound = candidateInbounds.find(
       (i) => i.enable && clientProtocols.includes(String(i.protocol || "").toLowerCase())
     );
   }
   if (!targetInbound) {
-    targetInbound = inbounds.find((i) => i.enable) || inbounds[0];
+    targetInbound = candidateInbounds.find((i) => i.enable) || candidateInbounds[0];
   }
   const clientUuid = generateUuid();
   const subId = generateSubId(14);
@@ -845,7 +1187,7 @@ async function provisionClientOnSanaei(params) {
     clientCreated = await tryAddClientToInbound(targetInbound, true);
   }
   if (!clientCreated && !params.strictInbound) {
-    const fallbackInbounds = inbounds.filter(
+    const fallbackInbounds = candidateInbounds.filter(
       (i) => i.id !== targetInbound.id && i.enable && clientProtocols.includes(String(i.protocol || "").toLowerCase())
     );
     for (const altInb of fallbackInbounds) {
@@ -915,13 +1257,7 @@ async function deleteClientFromSanaei(params) {
   const settings = bridgeStore.getSettings();
   if (!settings.sanaeiPanelUrl || !settings.sanaeiPanelUrl.trim()) return;
   try {
-    const session = await sanaeiEngineRef.authenticatePanel({
-      panelUrl: settings.sanaeiPanelUrl,
-      webBasePath: settings.sanaeiWebBasePath,
-      username: settings.sanaeiUsername,
-      password: settings.sanaeiPassword,
-      allowInsecure: settings.allowInsecure
-    });
+    const session = await authenticateFromSettings(settings);
     const endpoints = [
       `${session.fullBaseUrl}/panel/api/inbounds/${params.inboundId}/delClient/${params.clientUuid}`,
       `${session.fullBaseUrl}/panel/inbound/${params.inboundId}/delClient/${params.clientUuid}`
@@ -1494,8 +1830,150 @@ async function fetchOnlineClients(session, allowInsecure = true) {
   }
   return [];
 }
+var SESSION_COOKIE_NAME = "cheshmak_session";
+var EPHEMERAL_SESSION_SECRET = crypto3.randomBytes(32).toString("hex");
+function getSessionSecret() {
+  return (process.env.SESSION_SECRET || "").trim() || EPHEMERAL_SESSION_SECRET;
+}
+function hashPassword(password) {
+  const salt = crypto3.randomBytes(16).toString("hex");
+  const hash = crypto3.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+function verifyPasswordHash(password, stored) {
+  if (!stored || !stored.includes(":")) return false;
+  const [salt, keyHex] = stored.split(":");
+  if (!salt || !keyHex) return false;
+  try {
+    const keyBuf = Buffer.from(keyHex, "hex");
+    const derived = crypto3.scryptSync(password, salt, 64);
+    if (keyBuf.length !== derived.length) return false;
+    return crypto3.timingSafeEqual(keyBuf, derived);
+  } catch {
+    return false;
+  }
+}
+function safeTimingEqual(a, b) {
+  const bufA = Buffer.from(String(a), "utf-8");
+  const bufB = Buffer.from(String(b), "utf-8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto3.timingSafeEqual(bufA, bufB);
+}
+function signSessionToken(payload, ttlMs = 7 * 24 * 60 * 60 * 1e3) {
+  const body = { ...payload, exp: Date.now() + ttlMs };
+  const encoded = Buffer.from(JSON.stringify(body), "utf-8").toString("base64url");
+  const sig = crypto3.createHmac("sha256", getSessionSecret()).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+function verifySessionToken(token) {
+  if (!token || !token.includes(".")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto3.createHmac("sha256", getSessionSecret()).update(encoded).digest("base64url");
+  if (!safeTimingEqual(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf-8"));
+    if (!parsed || !parsed.exp || parsed.exp <= Date.now()) return null;
+    if (parsed.role !== "admin" && parsed.role !== "reseller") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+function parseCookies(cookieHeader) {
+  const result = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      try {
+        result[k] = decodeURIComponent(v);
+      } catch {
+        result[k] = v;
+      }
+    }
+  }
+  return result;
+}
+function extractRequestAuth(req) {
+  const authHeader = String(req.headers.authorization || "").trim();
+  if (authHeader.toLowerCase().startsWith("bearer ")) {
+    const token = authHeader.slice(7).trim();
+    const payload = verifySessionToken(token);
+    if (payload) return { payload, viaCookie: false };
+  }
+  const queryToken = typeof req.query.token === "string" ? req.query.token.trim() : "";
+  if (queryToken) {
+    const payload = verifySessionToken(queryToken);
+    if (payload) return { payload, viaCookie: false };
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    const payload = verifySessionToken(cookieToken);
+    if (payload) return { payload, viaCookie: true };
+  }
+  return { payload: null, viaCookie: false };
+}
+function setSessionCookie(req, res, token) {
+  const isHttps = req.secure || String(req.headers["x-forwarded-proto"] || "").includes("https");
+  const maxAgeSec = 7 * 24 * 60 * 60;
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    `Max-Age=${maxAgeSec}`,
+    "HttpOnly"
+  ];
+  if (isHttps) {
+    parts.push("SameSite=None", "Secure", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+function clearSessionCookie(req, res) {
+  const isHttps = req.secure || String(req.headers["x-forwarded-proto"] || "").includes("https");
+  const parts = [`${SESSION_COOKIE_NAME}=`, "Path=/", "Max-Age=0", "HttpOnly"];
+  if (isHttps) {
+    parts.push("SameSite=None", "Secure", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+function getAdminAuthConfig() {
+  const envPass = (process.env.ADMIN_PASSWORD || "").trim();
+  const envUser = (process.env.ADMIN_USERNAME || "").trim() || "admin";
+  const settings = bridgeStore.getSettings();
+  if (envPass) {
+    return { needsSetup: false, adminUsername: envUser, envConfigured: true };
+  }
+  if (settings.adminPasswordHash) {
+    return {
+      needsSetup: false,
+      adminUsername: (settings.adminUsername || "admin").trim(),
+      envConfigured: false
+    };
+  }
+  if (settings.adminPassword && settings.adminPassword.trim()) {
+    return {
+      needsSetup: false,
+      adminUsername: (settings.adminUsername || "admin").trim(),
+      envConfigured: false
+    };
+  }
+  return { needsSetup: true, adminUsername: envUser, envConfigured: false };
+}
+function sanitizePublicSettings(settings) {
+  const { adminPasswordHash: _h, adminPassword: _p, sanaeiCachedInbounds: _ci, ...safe } = settings || {};
+  return safe;
+}
 async function startServer() {
   const app = express();
+  app.set("trust proxy", 1);
   app.use(express.json({ limit: "200mb" }));
   app.use(express.urlencoded({ extended: true, limit: "200mb" }));
   const receiptsDir = path2.resolve(__dirname, "public/uploads/receipts");
@@ -1519,13 +1997,22 @@ async function startServer() {
   }
   if (!fs2.existsSync(keystorePath)) {
     try {
-      execSync(
-        `keytool -genkeypair -v -keystore "${keystorePath}" -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NovaShield,OU=Mobile,O=Nova,L=Tehran,S=Tehran,C=IR"`,
-        { stdio: "pipe" }
-      );
-      console.log("Generated Android signing keystore at:", keystorePath);
+      let hasKeytool = false;
+      try {
+        execSync("command -v keytool", { stdio: "ignore" });
+        hasKeytool = true;
+      } catch {
+        hasKeytool = false;
+      }
+      if (hasKeytool) {
+        execSync(
+          `keytool -genkeypair -v -keystore "${keystorePath}" -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NovaShield,OU=Mobile,O=Nova,L=Tehran,S=Tehran,C=IR"`,
+          { stdio: "pipe" }
+        );
+        console.log("Generated Android signing keystore at:", keystorePath);
+      }
     } catch (err) {
-      console.warn("Could not auto-generate keystore on startup (keytool may not be installed yet):", err?.message || err);
+      console.warn("Could not auto-generate keystore on startup:", err?.message || err);
     }
   }
   app.use("/uploads", express.static(path2.resolve(__dirname, "public/uploads")));
@@ -1583,6 +2070,297 @@ async function startServer() {
     }
     res.status(404).send("dist.tar.gz not found");
   });
+  const validateCookieMutationOrigin = (req, viaCookie) => {
+    if (!viaCookie || ["GET", "HEAD", "OPTIONS"].includes(req.method)) return true;
+    if (req.headers["x-requested-with"]) return true;
+    const origin = String(req.headers.origin || "");
+    const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "");
+    if (origin && expectedHost) {
+      try {
+        return new URL(origin).host === expectedHost;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+  const requireAdmin = (req, res, next) => {
+    const { payload, viaCookie } = extractRequestAuth(req);
+    if (!payload) {
+      return res.status(401).json({ success: false, code: "AUTH_REQUIRED", message: "\u0644\u0637\u0641\u0627\u064B \u0627\u0628\u062A\u062F\u0627 \u0648\u0627\u0631\u062F \u067E\u0646\u0644 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0634\u0648\u06CC\u062F." });
+    }
+    if (!validateCookieMutationOrigin(req, viaCookie)) {
+      return res.status(403).json({ success: false, message: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A." });
+    }
+    if (payload.role !== "admin") {
+      return res.status(403).json({ success: false, code: "FORBIDDEN", message: "\u062F\u0633\u062A\u0631\u0633\u06CC \u0641\u0642\u0637 \u0628\u0631\u0627\u06CC \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC \u0645\u062C\u0627\u0632 \u0627\u0633\u062A." });
+    }
+    req.auth = payload;
+    next();
+  };
+  const requireResellerOrAdmin = (req, res, next) => {
+    const { payload, viaCookie } = extractRequestAuth(req);
+    if (!payload) {
+      return res.status(401).json({ success: false, code: "AUTH_REQUIRED", message: "\u0644\u0637\u0641\u0627\u064B \u0627\u0628\u062A\u062F\u0627 \u0648\u0627\u0631\u062F \u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u062E\u0648\u062F \u0634\u0648\u06CC\u062F." });
+    }
+    if (!validateCookieMutationOrigin(req, viaCookie)) {
+      return res.status(403).json({ success: false, message: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A." });
+    }
+    if (payload.role === "reseller") {
+      const reseller = payload.resellerId ? bridgeStore.findResellerById(payload.resellerId) : void 0;
+      if (!reseller || reseller.status !== "active") {
+        return res.status(403).json({ success: false, code: "RESELLER_SUSPENDED", message: "\u062D\u0633\u0627\u0628 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u0634\u0645\u0627 \u063A\u06CC\u0631\u0641\u0639\u0627\u0644 \u06CC\u0627 \u062D\u0630\u0641 \u0634\u062F\u0647 \u0627\u0633\u062A." });
+      }
+    }
+    req.auth = payload;
+    next();
+  };
+  app.get("/api/auth/status", (req, res) => {
+    const cfg = getAdminAuthConfig();
+    const { payload } = extractRequestAuth(req);
+    let activeSession = null;
+    if (payload) {
+      if (payload.role === "reseller") {
+        const r = payload.resellerId ? bridgeStore.findResellerById(payload.resellerId) : void 0;
+        if (r && r.status === "active") {
+          activeSession = {
+            role: "reseller",
+            username: r.username,
+            displayName: r.displayName,
+            resellerId: r.id,
+            resellerCode: r.resellerCode,
+            brandName: r.brandName
+          };
+        }
+      } else {
+        activeSession = {
+          role: "admin",
+          username: payload.username,
+          displayName: payload.displayName
+        };
+      }
+    }
+    res.json({
+      success: true,
+      needsSetup: cfg.needsSetup,
+      defaultAdminUsername: cfg.adminUsername,
+      envConfigured: cfg.envConfigured,
+      authenticated: Boolean(activeSession),
+      session: activeSession
+    });
+  });
+  app.post("/api/auth/setup-admin", (req, res) => {
+    const cfg = getAdminAuthConfig();
+    if (!cfg.needsSetup) {
+      return res.status(403).json({
+        success: false,
+        message: "\u062D\u0633\u0627\u0628 \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC \u0642\u0628\u0644\u0627\u064B \u062A\u0646\u0638\u06CC\u0645 \u0634\u062F\u0647 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0627\u0632 \u0635\u0641\u062D\u0647 \u0648\u0631\u0648\u062F \u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u06A9\u0646\u06CC\u062F."
+      });
+    }
+    const username = String(req.body?.username || cfg.adminUsername || "admin").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    if (!username || username.length < 3) {
+      return res.status(400).json({ success: false, message: "\u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0645\u062F\u06CC\u0631 \u0628\u0627\u06CC\u062F \u062D\u062F\u0627\u0642\u0644 \u06F3 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631 \u0628\u0627\u0634\u062F." });
+    }
+    if (!password || password.length < 4) {
+      return res.status(400).json({ success: false, message: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0645\u062F\u06CC\u0631 \u0628\u0627\u06CC\u062F \u062D\u062F\u0627\u0642\u0644 \u06F4 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631 \u0628\u0627\u0634\u062F." });
+    }
+    const passwordHash = hashPassword(password);
+    bridgeStore.updateSettings({
+      adminUsername: username,
+      adminPasswordHash: passwordHash,
+      adminPassword: ""
+    });
+    const token = signSessionToken({
+      role: "admin",
+      username,
+      displayName: "\u0645\u062F\u06CC\u0631 \u06A9\u0644 \u0633\u06CC\u0633\u062A\u0645"
+    });
+    setSessionCookie(req, res, token);
+    res.json({
+      success: true,
+      message: "\u062D\u0633\u0627\u0628 \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0631\u0627\u0647\u200C\u0627\u0646\u062F\u0627\u0632\u06CC \u0634\u062F.",
+      session: {
+        token,
+        role: "admin",
+        username,
+        displayName: "\u0645\u062F\u06CC\u0631 \u06A9\u0644 \u0633\u06CC\u0633\u062A\u0645"
+      }
+    });
+  });
+  app.post("/api/auth/login", (req, res) => {
+    const username = String(req.body?.username || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    if (!username || !password) {
+      return res.status(400).json({ success: false, message: "\u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0648 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A." });
+    }
+    const cfg = getAdminAuthConfig();
+    if (cfg.needsSetup) {
+      return res.status(400).json({
+        success: false,
+        code: "SETUP_REQUIRED",
+        message: "\u0627\u0628\u062A\u062F\u0627 \u0628\u0627\u06CC\u062F \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0627\u0648\u0644\u06CC\u0647 \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC \u0631\u0627 \u062F\u0631 \u0641\u0631\u0645 \u0631\u0627\u0647\u200C\u0627\u0646\u062F\u0627\u0632\u06CC \u062A\u0639\u06CC\u06CC\u0646 \u06A9\u0646\u06CC\u062F."
+      });
+    }
+    const envPass = (process.env.ADMIN_PASSWORD || "").trim();
+    const envUser = ((process.env.ADMIN_USERNAME || "").trim() || "admin").toLowerCase();
+    const settings = bridgeStore.getSettings();
+    if (envPass) {
+      if (safeTimingEqual(username, envUser) && safeTimingEqual(password, envPass)) {
+        const token = signSessionToken({
+          role: "admin",
+          username: envUser,
+          displayName: "\u0645\u062F\u06CC\u0631 \u06A9\u0644 \u0633\u06CC\u0633\u062A\u0645"
+        });
+        setSessionCookie(req, res, token);
+        return res.json({
+          success: true,
+          session: { token, role: "admin", username: envUser, displayName: "\u0645\u062F\u06CC\u0631 \u06A9\u0644 \u0633\u06CC\u0633\u062A\u0645" }
+        });
+      }
+    } else {
+      const storedAdminUser = (settings.adminUsername || "admin").trim().toLowerCase();
+      let adminPassOk = false;
+      if (settings.adminPasswordHash) {
+        adminPassOk = verifyPasswordHash(password, settings.adminPasswordHash);
+      } else if (settings.adminPassword) {
+        adminPassOk = safeTimingEqual(password, settings.adminPassword);
+        if (adminPassOk && safeTimingEqual(username, storedAdminUser)) {
+          bridgeStore.updateSettings({ adminPasswordHash: hashPassword(password), adminPassword: "" });
+        }
+      }
+      if (safeTimingEqual(username, storedAdminUser) && adminPassOk) {
+        const token = signSessionToken({
+          role: "admin",
+          username: storedAdminUser,
+          displayName: "\u0645\u062F\u06CC\u0631 \u06A9\u0644 \u0633\u06CC\u0633\u062A\u0645"
+        });
+        setSessionCookie(req, res, token);
+        return res.json({
+          success: true,
+          session: { token, role: "admin", username: storedAdminUser, displayName: "\u0645\u062F\u06CC\u0631 \u06A9\u0644 \u0633\u06CC\u0633\u062A\u0645" }
+        });
+      }
+    }
+    const reseller = bridgeStore.findResellerByUsername(username);
+    if (reseller && verifyPasswordHash(password, reseller.passwordHash)) {
+      if (reseller.status !== "active") {
+        return res.status(403).json({
+          success: false,
+          message: "\u062D\u0633\u0627\u0628 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u0634\u0645\u0627 \u062A\u0648\u0633\u0637 \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC \u0645\u0633\u062F\u0648\u062F \u0634\u062F\u0647 \u0627\u0633\u062A."
+        });
+      }
+      const token = signSessionToken({
+        role: "reseller",
+        username: reseller.username,
+        displayName: reseller.displayName,
+        resellerId: reseller.id,
+        resellerCode: reseller.resellerCode,
+        brandName: reseller.brandName
+      });
+      setSessionCookie(req, res, token);
+      return res.json({
+        success: true,
+        session: {
+          token,
+          role: "reseller",
+          username: reseller.username,
+          displayName: reseller.displayName,
+          resellerId: reseller.id,
+          resellerCode: reseller.resellerCode,
+          brandName: reseller.brandName
+        }
+      });
+    }
+    return res.status(401).json({
+      success: false,
+      message: "\u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u06CC\u0627 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0646\u0627\u062F\u0631\u0633\u062A \u0627\u0633\u062A."
+    });
+  });
+  app.post("/api/auth/logout", (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ success: true });
+  });
+  app.get("/api/auth/me", (req, res) => {
+    const { payload } = extractRequestAuth(req);
+    if (!payload) {
+      return res.status(401).json({ success: false, authenticated: false });
+    }
+    if (payload.role === "reseller") {
+      const r = payload.resellerId ? bridgeStore.findResellerById(payload.resellerId) : void 0;
+      if (!r || r.status !== "active") {
+        return res.status(401).json({ success: false, authenticated: false });
+      }
+      const token2 = signSessionToken({
+        role: "reseller",
+        username: r.username,
+        displayName: r.displayName,
+        resellerId: r.id,
+        resellerCode: r.resellerCode,
+        brandName: r.brandName
+      });
+      return res.json({
+        success: true,
+        authenticated: true,
+        session: {
+          token: token2,
+          role: "reseller",
+          username: r.username,
+          displayName: r.displayName,
+          resellerId: r.id,
+          resellerCode: r.resellerCode,
+          brandName: r.brandName
+        }
+      });
+    }
+    const token = signSessionToken({
+      role: "admin",
+      username: payload.username,
+      displayName: payload.displayName
+    });
+    return res.json({
+      success: true,
+      authenticated: true,
+      session: {
+        token,
+        role: "admin",
+        username: payload.username,
+        displayName: payload.displayName
+      }
+    });
+  });
+  app.post("/api/auth/change-password", requireResellerOrAdmin, (req, res) => {
+    const auth = req.auth;
+    const currentPassword = String(req.body?.currentPassword || "");
+    const newPassword = String(req.body?.newPassword || "");
+    if (!newPassword || newPassword.length < 4) {
+      return res.status(400).json({ success: false, message: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u062C\u062F\u06CC\u062F \u0628\u0627\u06CC\u062F \u062D\u062F\u0627\u0642\u0644 \u06F4 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631 \u0628\u0627\u0634\u062F." });
+    }
+    if (auth.role === "admin") {
+      if ((process.env.ADMIN_PASSWORD || "").trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "\u0631\u0645\u0632 \u0645\u062F\u06CC\u0631 \u0627\u0632 \u0637\u0631\u06CC\u0642 \u0645\u062A\u063A\u06CC\u0631 \u0645\u062D\u06CC\u0637\u06CC ADMIN_PASSWORD \u062A\u0646\u0638\u06CC\u0645 \u0634\u062F\u0647 \u0627\u0633\u062A."
+        });
+      }
+      const settings = bridgeStore.getSettings();
+      const validCurrent = settings.adminPasswordHash ? verifyPasswordHash(currentPassword, settings.adminPasswordHash) : settings.adminPassword ? safeTimingEqual(currentPassword, settings.adminPassword) : false;
+      if (!validCurrent) {
+        return res.status(400).json({ success: false, message: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0641\u0639\u0644\u06CC \u0627\u0634\u062A\u0628\u0627\u0647 \u0627\u0633\u062A." });
+      }
+      bridgeStore.updateSettings({ adminPasswordHash: hashPassword(newPassword), adminPassword: "" });
+      return res.json({ success: true, message: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0645\u062F\u06CC\u0631 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062A\u063A\u06CC\u06CC\u0631 \u06CC\u0627\u0641\u062A." });
+    } else if (auth.resellerId) {
+      const reseller = bridgeStore.findResellerById(auth.resellerId);
+      if (!reseller || !verifyPasswordHash(currentPassword, reseller.passwordHash)) {
+        return res.status(400).json({ success: false, message: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0641\u0639\u0644\u06CC \u0627\u0634\u062A\u0628\u0627\u0647 \u0627\u0633\u062A." });
+      }
+      bridgeStore.updateReseller(reseller.id, { passwordHash: hashPassword(newPassword) });
+      return res.json({ success: true, message: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062A\u063A\u06CC\u06CC\u0631 \u06CC\u0627\u0641\u062A." });
+    }
+    return res.status(400).json({ success: false, message: "\u062E\u0637\u0627 \u062F\u0631 \u062A\u063A\u06CC\u06CC\u0631 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631." });
+  });
+  app.use("/api/sanaei", requireAdmin);
   app.post("/api/sanaei/connect", async (req, res) => {
     try {
       const conn = req.body;
@@ -1595,8 +2373,14 @@ async function startServer() {
         bridgeStore.updateSettings({
           sanaeiPanelUrl: conn.panelUrl.trim(),
           sanaeiWebBasePath: (conn.webBasePath || "/").trim(),
-          ...conn.username ? { sanaeiUsername: conn.username.trim() } : {},
-          ...conn.password ? { sanaeiPassword: conn.password } : {},
+          sanaeiUsername: conn.username ? conn.username.trim() : "",
+          sanaeiPassword: conn.password || "",
+          sanaeiApiToken: conn.apiToken ? conn.apiToken.trim() : "",
+          sanaeiTwoFactorCode: conn.twoFactorCode ? conn.twoFactorCode.trim() : "",
+          sanaeiSessionCookie: session.cookie || (conn.sessionCookie ? conn.sessionCookie.trim() : ""),
+          sanaeiCachedInbounds: Array.isArray(inbounds) ? inbounds : [],
+          sanaeiLastError: "",
+          sanaeiLastSyncAt: Date.now(),
           allowInsecure: conn.allowInsecure ?? true
         });
       }
@@ -1764,17 +2548,82 @@ async function startServer() {
     buildClientConfigUri
   });
   app.use("/api/bridge", (req, res, next) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
-    if (req.method === "OPTIONS") {
-      return res.sendStatus(204);
+    const isAdminEndpoint = req.path.startsWith("/admin") && !req.path.startsWith("/admin/verify");
+    if (!isAdminEndpoint) {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Reseller-Code");
+      if (req.method === "OPTIONS") {
+        return res.sendStatus(204);
+      }
     }
     next();
   });
-  app.get("/api/bridge/plans", (_req, res) => {
+  app.use("/api/bridge/admin", (req, res, next) => {
+    if (req.path === "/verify") {
+      return next();
+    }
+    if (req.path === "/build-logs") {
+      return requireResellerOrAdmin(req, res, next);
+    }
+    return requireAdmin(req, res, next);
+  });
+  function resolveResellerFromRequest(req) {
+    const raw = req.body?.resellerCode || req.body?.reseller_code || req.query?.resellerCode || req.query?.reseller_code || req.headers["x-reseller-code"] || "";
+    const clean = String(raw).trim().toUpperCase();
+    if (!clean) return void 0;
+    return bridgeStore.findResellerByCode(clean);
+  }
+  app.get("/api/bridge/app-config", (req, res) => {
+    const reseller = resolveResellerFromRequest(req);
+    if (reseller) {
+      const pub = bridgeStore.toPublicReseller(reseller);
+      const plans = bridgeStore.getResellerPlans(reseller.id);
+      return res.json({
+        success: true,
+        isResellerApp: true,
+        resellerCode: reseller.resellerCode,
+        brandName: reseller.brandName,
+        resellerActive: reseller.status === "active",
+        quotaRemainingGB: pub.quotaRemainingGB,
+        plans
+      });
+    }
+    return res.json({
+      success: true,
+      isResellerApp: false,
+      resellerCode: "",
+      brandName: "\u0686\u0634\u0645\u06A9 VPN",
+      resellerActive: true,
+      quotaRemainingGB: null,
+      plans: bridgeStore.getPlans()
+    });
+  });
+  app.get("/api/bridge/plans", (req, res) => {
+    let reseller = resolveResellerFromRequest(req);
+    if (!reseller && (req.query.email || req.query.userId || req.query.identifier)) {
+      const u = bridgeStore.findUserByIdOrEmail(
+        String(req.query.email || req.query.userId || req.query.identifier)
+      );
+      if (u?.resellerId) {
+        reseller = bridgeStore.findResellerById(u.resellerId);
+      }
+    }
+    if (reseller) {
+      const pub = bridgeStore.toPublicReseller(reseller);
+      const plans = bridgeStore.getResellerPlans(reseller.id);
+      return res.json({
+        success: true,
+        isResellerApp: true,
+        resellerCode: reseller.resellerCode,
+        brandName: reseller.brandName,
+        resellerQuotaRemainingGB: pub.quotaRemainingGB,
+        plans
+      });
+    }
     res.json({
       success: true,
+      isResellerApp: false,
       plans: bridgeStore.getPlans()
     });
   });
@@ -1787,6 +2636,7 @@ async function startServer() {
           message: "\u0641\u06CC\u0644\u062F \u0627\u06CC\u0645\u06CC\u0644 \u06CC\u0627 \u0634\u0646\u0627\u0633\u0647 \u06A9\u0627\u0631\u0628\u0631\u06CC (email) \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A."
         });
       }
+      const reseller = resolveResellerFromRequest(req);
       const cleanEmail = String(email).trim().toLowerCase();
       let user = bridgeStore.findUserByIdOrEmail(cleanEmail);
       let isNewUser = false;
@@ -1794,53 +2644,75 @@ async function startServer() {
         user = bridgeStore.createUser({
           email: cleanEmail,
           name: name || cleanEmail.split("@")[0],
-          deviceId: deviceId || ""
+          deviceId: deviceId || "",
+          resellerId: reseller?.id,
+          resellerCode: reseller?.resellerCode
         });
         isNewUser = true;
       } else {
+        if (!user.resellerId && reseller) {
+          user.resellerId = reseller.id;
+          user.resellerCode = reseller.resellerCode;
+          bridgeStore.updateUser(user);
+        }
         user = await syncUserSubscriptionWithSanaei(user);
       }
+      const userReseller = user.resellerId ? bridgeStore.findResellerById(user.resellerId) : reseller;
       if (autoSubscribePlanId && (!user.subscription || user.subscription.status !== "active")) {
-        const plan = bridgeStore.getPlanById(autoSubscribePlanId);
+        const availablePlans = userReseller ? bridgeStore.getResellerPlans(userReseller.id) : bridgeStore.getPlans();
+        const plan = availablePlans.find((p) => p.id === autoSubscribePlanId) || bridgeStore.getPlanById(autoSubscribePlanId);
         if (plan) {
-          const trafficBytes = plan.trafficGB * 1024 * 1024 * 1024;
-          const expiryTimeMs = Date.now() + plan.periodDays * 24 * 60 * 60 * 1e3;
-          const provisionResult = await provisionClientOnSanaei({
-            email: user.email,
-            trafficBytes,
-            expiryTimeMs,
-            inboundId: inboundId || plan.inboundId
-          });
-          user.subscription = {
-            status: "active",
-            planId: plan.id,
-            planName: plan.name,
-            trafficTotalGB: plan.trafficGB,
-            trafficTotalBytes: trafficBytes,
-            trafficUsedBytes: 0,
-            trafficUsedGB: 0,
-            trafficRemainingBytes: trafficBytes,
-            trafficRemainingGB: plan.trafficGB,
-            trafficUsedPercent: 0,
-            expiryTime: expiryTimeMs,
-            remainingDays: plan.periodDays,
-            isExpired: false,
-            expiredReason: "none",
-            lastSyncedAt: Date.now(),
-            clientEmail: provisionResult.client.email,
-            clientUuid: provisionResult.client.id,
-            inboundId: provisionResult.inbound.id,
-            inboundRemark: provisionResult.inbound.remark,
-            inboundProtocol: provisionResult.inbound.protocol,
-            inboundPort: provisionResult.inbound.port,
-            configUri: provisionResult.configUri,
-            subUrl: provisionResult.subUrl,
-            subscribedAt: Date.now()
-          };
-          if (plan.priceTokens > 0 && user.tokens >= plan.priceTokens) {
-            user.tokens -= plan.priceTokens;
+          let quotaOk = true;
+          if (userReseller) {
+            const pubReseller = bridgeStore.toPublicReseller(userReseller);
+            if (userReseller.status !== "active" || pubReseller.quotaRemainingGB < plan.trafficGB) {
+              quotaOk = false;
+            }
           }
-          bridgeStore.updateUser(user);
+          if (quotaOk) {
+            const trafficBytes = plan.trafficGB * 1024 * 1024 * 1024;
+            const expiryTimeMs = Date.now() + plan.periodDays * 24 * 60 * 60 * 1e3;
+            const provisionResult = await provisionClientOnSanaei({
+              email: user.email,
+              trafficBytes,
+              expiryTimeMs,
+              inboundId: inboundId || plan.inboundId,
+              allowedInboundIds: userReseller?.allowedInboundIds
+            });
+            if (userReseller) {
+              bridgeStore.consumeResellerQuota(userReseller.id, plan.trafficGB, user.email, plan.name);
+            }
+            user.subscription = {
+              status: "active",
+              planId: plan.id,
+              planName: plan.name,
+              trafficTotalGB: plan.trafficGB,
+              trafficTotalBytes: trafficBytes,
+              trafficUsedBytes: 0,
+              trafficUsedGB: 0,
+              trafficRemainingBytes: trafficBytes,
+              trafficRemainingGB: plan.trafficGB,
+              trafficUsedPercent: 0,
+              expiryTime: expiryTimeMs,
+              remainingDays: plan.periodDays,
+              isExpired: false,
+              expiredReason: "none",
+              lastSyncedAt: Date.now(),
+              clientEmail: provisionResult.client.email,
+              clientUuid: provisionResult.client.id,
+              inboundId: provisionResult.inbound.id,
+              inboundRemark: provisionResult.inbound.remark,
+              inboundProtocol: provisionResult.inbound.protocol,
+              inboundPort: provisionResult.inbound.port,
+              configUri: provisionResult.configUri,
+              subUrl: provisionResult.subUrl,
+              subscribedAt: Date.now()
+            };
+            if (plan.priceTokens > 0 && user.tokens >= plan.priceTokens) {
+              user.tokens -= plan.priceTokens;
+            }
+            bridgeStore.updateUser(user);
+          }
         }
       }
       const isSubActive = user.subscription?.status === "active";
@@ -1852,7 +2724,9 @@ async function startServer() {
         subscription: user.subscription,
         configUri: isSubActive ? user.subscription?.configUri || "" : "",
         hasActiveSubscription: isSubActive,
-        availablePlans: bridgeStore.getPlans()
+        availablePlans: userReseller ? bridgeStore.getResellerPlans(userReseller.id) : bridgeStore.getPlans(),
+        resellerCode: userReseller?.resellerCode || "",
+        brandName: userReseller?.brandName || ""
       });
     } catch (err) {
       res.status(500).json({
@@ -1910,10 +2784,20 @@ async function startServer() {
       if (!targetIdentifier) {
         return res.status(400).json({ success: false, message: "\u0634\u0646\u0627\u0633\u0647 \u06A9\u0627\u0631\u0628\u0631 \u06CC\u0627 \u0627\u06CC\u0645\u06CC\u0644 (email) \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A." });
       }
+      const reqReseller = resolveResellerFromRequest(req);
       let user = bridgeStore.findUserByIdOrEmail(targetIdentifier);
       if (!user) {
-        user = bridgeStore.createUser({ email: targetIdentifier });
+        user = bridgeStore.createUser({
+          email: targetIdentifier,
+          resellerId: reqReseller?.id,
+          resellerCode: reqReseller?.resellerCode
+        });
+      } else if (!user.resellerId && reqReseller) {
+        user.resellerId = reqReseller.id;
+        user.resellerCode = reqReseller.resellerCode;
+        bridgeStore.updateUser(user);
       }
+      const activeReseller = user.resellerId ? bridgeStore.findResellerById(user.resellerId) : reqReseller;
       user = await syncUserSubscriptionWithSanaei(user);
       const rawInbound = inboundId ?? serverId ?? inbound_id;
       const reqInbound = rawInbound && Number(rawInbound) > 0 ? Number(rawInbound) : void 0;
@@ -1943,7 +2827,8 @@ async function startServer() {
             trafficBytes: Math.max(1, user.subscription.trafficRemainingBytes || user.subscription.trafficTotalBytes),
             expiryTimeMs: user.subscription.expiryTime,
             inboundId: reqInbound,
-            strictInbound: true
+            strictInbound: true,
+            allowedInboundIds: activeReseller?.allowedInboundIds
           });
           if (prevSub.inboundId && prevSub.clientUuid && prevSub.clientUuid !== switchResult.client.id) {
             deleteClientFromSanaei({ inboundId: prevSub.inboundId, clientUuid: prevSub.clientUuid }).catch(() => {
@@ -1983,7 +2868,8 @@ async function startServer() {
           });
         }
       }
-      const plan = bridgeStore.getPlanById(planId);
+      const planPool = activeReseller ? bridgeStore.getResellerPlans(activeReseller.id) : bridgeStore.getPlans();
+      const plan = planPool.find((p) => p.id === planId) || bridgeStore.getPlanById(planId);
       if (!plan) {
         return res.status(404).json({
           success: false,
@@ -1998,14 +2884,36 @@ async function startServer() {
           currentTokens: user.tokens
         });
       }
+      if (activeReseller) {
+        const pubReseller = bridgeStore.toPublicReseller(activeReseller);
+        if (activeReseller.status !== "active") {
+          return res.status(403).json({
+            success: false,
+            code: "RESELLER_SUSPENDED",
+            message: "\u062D\u0633\u0627\u0628 \u0627\u06CC\u0646 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u0645\u0633\u062F\u0648\u062F \u06CC\u0627 \u063A\u06CC\u0631\u0641\u0639\u0627\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A."
+          });
+        }
+        if (pubReseller.quotaRemainingGB < plan.trafficGB) {
+          return res.status(400).json({
+            success: false,
+            code: "RESELLER_QUOTA_EXCEEDED",
+            remainingGB: pubReseller.quotaRemainingGB,
+            message: `\u0645\u0648\u062C\u0648\u062F\u06CC \u062D\u062C\u0645 \u0627\u06CC\u0646 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A (\u062D\u062C\u0645 \u0628\u0627\u0642\u06CC\u200C\u0645\u0627\u0646\u062F\u0647 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647: ${pubReseller.quotaRemainingGB} GB). \u0644\u0637\u0641\u0627\u064B \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0627\u0632 \u062F\u0627\u062E\u0644 \u067E\u0646\u0644 \u062E\u0648\u062F \u0627\u0642\u062F\u0627\u0645 \u0628\u0647 \u062E\u0631\u06CC\u062F \u062D\u062C\u0645 \u0646\u0645\u0627\u06CC\u062F.`
+          });
+        }
+      }
       const trafficBytes = plan.trafficGB * 1024 * 1024 * 1024;
       const expiryTimeMs = Date.now() + plan.periodDays * 24 * 60 * 60 * 1e3;
       const provisionResult = await provisionClientOnSanaei({
         email: user.email,
         trafficBytes,
         expiryTimeMs,
-        inboundId: reqInbound || plan.inboundId
+        inboundId: reqInbound || plan.inboundId,
+        allowedInboundIds: activeReseller?.allowedInboundIds
       });
+      if (activeReseller) {
+        bridgeStore.consumeResellerQuota(activeReseller.id, plan.trafficGB, user.email, plan.name);
+      }
       const oldSub = user.subscription;
       if (oldSub && oldSub.inboundId && oldSub.clientUuid && oldSub.clientUuid !== provisionResult.client.id) {
         deleteClientFromSanaei({ inboundId: oldSub.inboundId, clientUuid: oldSub.clientUuid }).catch(() => {
@@ -2118,12 +3026,14 @@ async function startServer() {
         1,
         user.subscription.trafficRemainingBytes || user.subscription.trafficTotalBytes
       );
+      const activeReseller = user.resellerId ? bridgeStore.findResellerById(user.resellerId) : void 0;
       const switchResult = await provisionClientOnSanaei({
         email: user.email,
         trafficBytes: remainingTrafficBytes,
         expiryTimeMs: user.subscription.expiryTime,
         inboundId: reqInbound,
-        strictInbound: true
+        strictInbound: true,
+        allowedInboundIds: activeReseller?.allowedInboundIds
       });
       if (prevInboundId && prevClientUuid && prevClientUuid !== switchResult.client.id) {
         deleteClientFromSanaei({ inboundId: prevInboundId, clientUuid: prevClientUuid }).catch(() => {
@@ -2236,12 +3146,17 @@ async function startServer() {
   app.get("/api/bridge/servers", async (req, res) => {
     try {
       const inbounds = await getActiveSanaeiInbounds();
-      const servers = formatServersList(inbounds);
       const identifier = req.query.identifier || req.query.email || req.query.userId;
       let user = identifier ? bridgeStore.findUserByIdOrEmail(identifier) : void 0;
       if (user) {
         user = await syncUserSubscriptionWithSanaei(user, inbounds);
       }
+      let reseller = resolveResellerFromRequest(req);
+      if (!reseller && user?.resellerId) {
+        reseller = bridgeStore.findResellerById(user.resellerId);
+      }
+      const visibleInbounds = reseller ? filterInboundsForReseller(inbounds, reseller.allowedInboundIds) : inbounds;
+      const servers = formatServersList(visibleInbounds);
       const activeInboundId = user?.subscription?.status === "active" ? user.subscription.inboundId : void 0;
       const formatted = servers.map((s) => ({
         ...s,
@@ -2350,11 +3265,11 @@ async function startServer() {
         users,
         plans,
         walletPackages: bridgeStore.getWalletPackages(),
-        settings: {
+        settings: sanitizePublicSettings({
           ...settings,
           walletPackages: bridgeStore.getWalletPackages(),
           giftCodes: bridgeStore.getGiftCodes()
-        },
+        }),
         servers: formatServersList(inbounds),
         stats: {
           totalUsers: users.length,
@@ -2403,7 +3318,17 @@ async function startServer() {
   app.post("/api/bridge/admin/verify", (req, res) => {
     const { password } = req.body;
     const settings = bridgeStore.getSettings();
-    const isAuthorized = password === (settings.adminPassword || "admin") || password === "admin123" || password === settings.apiKey;
+    const envPass = (process.env.ADMIN_PASSWORD || "").trim();
+    let isAuthorized = false;
+    if (password && settings.apiKey && safeTimingEqual(String(password), settings.apiKey)) {
+      isAuthorized = true;
+    } else if (password && envPass && safeTimingEqual(String(password), envPass)) {
+      isAuthorized = true;
+    } else if (password && settings.adminPasswordHash && verifyPasswordHash(String(password), settings.adminPasswordHash)) {
+      isAuthorized = true;
+    } else if (password && settings.adminPassword && safeTimingEqual(String(password), settings.adminPassword)) {
+      isAuthorized = true;
+    }
     res.json({
       success: isAuthorized,
       authorized: isAuthorized,
@@ -2957,6 +3882,10 @@ Content-Type: image/jpeg\r
       sanaeiWebBasePath,
       sanaeiUsername,
       sanaeiPassword,
+      sanaeiApiToken,
+      sanaeiTwoFactorCode,
+      sanaeiSessionCookie,
+      sanaeiCachedInbounds,
       allowInsecure,
       zibalMerchant,
       zibalEnabled,
@@ -2981,11 +3910,23 @@ Content-Type: image/jpeg\r
     const parsedWelcomeTokens = welcomeTokens !== void 0 ? Math.max(0, Number(welcomeTokens)) : void 0;
     const parsedTrialGB = freeTrialTrafficGB !== void 0 ? Math.max(0, Number(freeTrialTrafficGB)) : void 0;
     const parsedTrialDays = freeTrialDays !== void 0 ? Math.max(1, Number(freeTrialDays)) : void 0;
+    const clearingSanaei = sanaeiPanelUrl !== void 0 && String(sanaeiPanelUrl).trim() === "";
     const updated = bridgeStore.updateSettings({
       ...sanaeiPanelUrl !== void 0 ? { sanaeiPanelUrl: String(sanaeiPanelUrl).trim() } : {},
       ...sanaeiWebBasePath !== void 0 ? { sanaeiWebBasePath: String(sanaeiWebBasePath).trim() } : {},
       ...sanaeiUsername !== void 0 ? { sanaeiUsername: String(sanaeiUsername).trim() } : {},
       ...sanaeiPassword !== void 0 ? { sanaeiPassword: String(sanaeiPassword) } : {},
+      ...sanaeiApiToken !== void 0 ? { sanaeiApiToken: String(sanaeiApiToken).trim() } : {},
+      ...sanaeiTwoFactorCode !== void 0 ? { sanaeiTwoFactorCode: String(sanaeiTwoFactorCode).trim() } : {},
+      ...sanaeiSessionCookie !== void 0 ? { sanaeiSessionCookie: String(sanaeiSessionCookie).trim() } : {},
+      ...Array.isArray(sanaeiCachedInbounds) ? { sanaeiCachedInbounds } : {},
+      ...clearingSanaei ? {
+        sanaeiApiToken: "",
+        sanaeiTwoFactorCode: "",
+        sanaeiSessionCookie: "",
+        sanaeiCachedInbounds: [],
+        sanaeiLastError: ""
+      } : {},
       ...allowInsecure !== void 0 ? { allowInsecure: Boolean(allowInsecure) } : {},
       ...zibalMerchant !== void 0 ? { zibalMerchant: String(zibalMerchant).trim() } : {},
       ...zibalEnabled !== void 0 ? { zibalEnabled: Boolean(zibalEnabled) } : {},
@@ -3017,7 +3958,7 @@ Content-Type: image/jpeg\r
       flushPendingCardOrdersToTelegram().catch(() => {
       });
     }
-    res.json({ success: true, settings: updated });
+    res.json({ success: true, settings: sanitizePublicSettings(updated) });
   });
   app.get("/api/bridge/payment/methods", (req, res) => {
     const settings = bridgeStore.getSettings();
@@ -3389,7 +4330,7 @@ ${statusText}`;
         });
         return res.json({
           success: true,
-          settings: bridgeStore.getSettings(),
+          settings: sanitizePublicSettings(bridgeStore.getSettings()),
           message: "\u067E\u06CC\u0627\u0645 \u062A\u0633\u062A \u0627\u0631\u0633\u0627\u0644 \u0634\u062F \u0648 \u062A\u0648\u06A9\u0646 \u0648 \u0622\u06CC\u062F\u06CC \u062A\u0644\u06AF\u0631\u0627\u0645 \u0628\u0647 \u0635\u0648\u0631\u062A \u062F\u0627\u0626\u0645\u06CC \u0630\u062E\u06CC\u0631\u0647 \u06AF\u0631\u062F\u06CC\u062F!"
         });
       } else {
@@ -3706,6 +4647,649 @@ ${statusText}`;
       });
     }
     res.download(customApkPath, "Cheshmak-Custom.apk");
+  });
+  app.get("/api/bridge/admin/resellers", async (_req, res) => {
+    const resellers = bridgeStore.getAllResellers();
+    const orders = bridgeStore.getAllResellerQuotaOrders();
+    const logs = bridgeStore.getResellerQuotaLogs().slice(0, 100);
+    const settings = bridgeStore.getSettings();
+    const panelDetail = await getActiveSanaeiInboundsDetailed();
+    res.json({
+      success: true,
+      resellers,
+      orders,
+      logs,
+      quotaPackages: bridgeStore.getResellerQuotaPackages(),
+      defaultPricePerGB: settings.resellerDefaultPricePerGB || 2500,
+      availableInbounds: formatServersList(panelDetail.inbounds),
+      mainPanelStatus: {
+        configured: panelDetail.configured,
+        connected: panelDetail.connected,
+        fromCache: panelDetail.fromCache,
+        errorMessage: panelDetail.errorMessage,
+        panelUrl: panelDetail.panelUrl,
+        totalPanelInbounds: panelDetail.inbounds.length,
+        enabledInbounds: panelDetail.inbounds.filter((i) => i.enable).length
+      }
+    });
+  });
+  app.post("/api/bridge/admin/resellers/create", (req, res) => {
+    try {
+      const username = String(req.body?.username || "").trim().toLowerCase();
+      const password = String(req.body?.password || "");
+      const displayName = String(req.body?.displayName || req.body?.name || username).trim();
+      const brandName = String(req.body?.brandName || displayName || username).trim();
+      const customCode = String(req.body?.resellerCode || "").trim().toUpperCase();
+      const quotaTotalGB = Math.max(0, Number(req.body?.quotaTotalGB) || 0);
+      const pricePerGBTomans = req.body?.pricePerGBTomans !== void 0 ? Math.max(0, Number(req.body.pricePerGBTomans) || 0) : void 0;
+      const notes = String(req.body?.notes || "").trim();
+      const allowedInboundIds = Array.isArray(req.body?.allowedInboundIds) ? req.body.allowedInboundIds.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0) : [];
+      if (!username || username.length < 3 || !/^[a-z0-9._-]+$/i.test(username)) {
+        return res.status(400).json({
+          success: false,
+          message: "\u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0628\u0627\u06CC\u062F \u062D\u062F\u0627\u0642\u0644 \u06F3 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631 \u0627\u0646\u06AF\u0644\u06CC\u0633\u06CC (\u062D\u0631\u0648\u0641\u060C \u0627\u0639\u062F\u0627\u062F\u060C \u062E\u0637 \u062A\u06CC\u0631\u0647 \u06CC\u0627 \u0646\u0642\u0637\u0647) \u0628\u0627\u0634\u062F."
+        });
+      }
+      if (username === (bridgeStore.getSettings().adminUsername || "admin").toLowerCase()) {
+        return res.status(400).json({ success: false, message: "\u0627\u06CC\u0646 \u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0645\u062A\u0639\u0644\u0642 \u0628\u0647 \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC \u0627\u0633\u062A." });
+      }
+      if (!password || password.length < 4) {
+        return res.status(400).json({ success: false, message: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0628\u0627\u06CC\u062F \u062D\u062F\u0627\u0642\u0644 \u06F4 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631 \u0628\u0627\u0634\u062F." });
+      }
+      if (bridgeStore.findResellerByUsername(username)) {
+        return res.status(409).json({ success: false, message: "\u0646\u0645\u0627\u06CC\u0646\u062F\u0647\u200C\u0627\u06CC \u0628\u0627 \u0627\u06CC\u0646 \u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0642\u0628\u0644\u0627\u064B \u062B\u0628\u062A \u0634\u062F\u0647 \u0627\u0633\u062A." });
+      }
+      if (customCode && !/^[A-Z0-9_-]{3,24}$/.test(customCode)) {
+        return res.status(400).json({
+          success: false,
+          message: "\u06A9\u062F \u0627\u062A\u0635\u0627\u0644 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u0628\u0627\u06CC\u062F \u06F3 \u062A\u0627 \u06F2\u06F4 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631 \u0627\u0646\u06AF\u0644\u06CC\u0633\u06CC\u060C \u0639\u062F\u062F \u06CC\u0627 \u062E\u0637 \u062A\u06CC\u0631\u0647 \u0628\u0627\u0634\u062F."
+        });
+      }
+      if (customCode && bridgeStore.findResellerByCode(customCode)) {
+        return res.status(409).json({ success: false, message: "\u0627\u06CC\u0646 \u06A9\u062F \u0627\u062A\u0635\u0627\u0644 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u0642\u0628\u0644\u0627\u064B \u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0634\u062F\u0647 \u0627\u0633\u062A." });
+      }
+      const created = bridgeStore.createReseller({
+        username,
+        passwordHash: hashPassword(password),
+        displayName,
+        brandName,
+        resellerCode: customCode || void 0,
+        quotaTotalGB,
+        pricePerGBTomans,
+        notes,
+        allowedInboundIds
+      });
+      res.json({
+        success: true,
+        reseller: bridgeStore.toPublicReseller(created),
+        resellers: bridgeStore.getAllResellers(),
+        message: `\u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \xAB${created.brandName}\xBB \u0628\u0627 \u06A9\u062F \u0627\u062A\u0635\u0627\u0644 ${created.resellerCode} \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0627\u06CC\u062C\u0627\u062F \u0634\u062F.`
+      });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err?.message || "\u062E\u0637\u0627 \u062F\u0631 \u0627\u06CC\u062C\u0627\u062F \u0646\u0645\u0627\u06CC\u0646\u062F\u0647" });
+    }
+  });
+  app.post("/api/bridge/admin/resellers/update", (req, res) => {
+    const resellerId = String(req.body?.resellerId || req.body?.id || "").trim();
+    const existing = bridgeStore.findResellerById(resellerId);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: "\u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+    }
+    const patch = {};
+    if (req.body.displayName !== void 0) patch.displayName = String(req.body.displayName).trim();
+    if (req.body.brandName !== void 0) patch.brandName = String(req.body.brandName).trim();
+    if (req.body.status === "active" || req.body.status === "suspended") patch.status = req.body.status;
+    if (req.body.pricePerGBTomans !== void 0) patch.pricePerGBTomans = Math.max(0, Number(req.body.pricePerGBTomans) || 0);
+    if (req.body.notes !== void 0) patch.notes = String(req.body.notes).trim();
+    if (Array.isArray(req.body.allowedInboundIds)) {
+      patch.allowedInboundIds = Array.from(
+        new Set(req.body.allowedInboundIds.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0))
+      );
+    }
+    if (req.body.newPassword && String(req.body.newPassword).length >= 4) {
+      patch.passwordHash = hashPassword(String(req.body.newPassword));
+    }
+    const updated = bridgeStore.updateReseller(resellerId, patch);
+    res.json({
+      success: true,
+      reseller: updated ? bridgeStore.toPublicReseller(updated) : void 0,
+      resellers: bridgeStore.getAllResellers(),
+      message: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0634\u062F."
+    });
+  });
+  app.post("/api/bridge/admin/resellers/quota", (req, res) => {
+    const resellerId = String(req.body?.resellerId || "").trim();
+    const deltaGB = Number(req.body?.deltaGB);
+    const description = String(req.body?.description || "").trim();
+    if (!resellerId || !Number.isFinite(deltaGB) || deltaGB === 0) {
+      return res.status(400).json({ success: false, message: "\u0634\u0646\u0627\u0633\u0647 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0648 \u0645\u0642\u062F\u0627\u0631 \u062D\u062C\u0645 \u062A\u063A\u06CC\u06CC\u0631 (\u06AF\u06CC\u06AF\u0627\u0628\u0627\u06CC\u062A) \u0645\u0639\u062A\u0628\u0631 \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A." });
+    }
+    const result = bridgeStore.adjustResellerQuota(
+      resellerId,
+      deltaGB,
+      deltaGB > 0 ? "admin_grant" : "admin_deduct",
+      description || (deltaGB > 0 ? `\u0627\u0641\u0632\u0627\u06CC\u0634 ${deltaGB} GB \u0633\u0647\u0645\u06CC\u0647 \u062A\u0648\u0633\u0637 \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC` : `\u06A9\u0633\u0631 ${Math.abs(deltaGB)} GB \u0633\u0647\u0645\u06CC\u0647 \u062A\u0648\u0633\u0637 \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC`)
+    );
+    res.status(result.success ? 200 : 400).json({
+      ...result,
+      resellers: bridgeStore.getAllResellers(),
+      logs: bridgeStore.getResellerQuotaLogs().slice(0, 100),
+      message: result.success ? "\u0633\u0647\u0645\u06CC\u0647 \u062D\u062C\u0645 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0634\u062F." : result.message
+    });
+  });
+  app.delete("/api/bridge/admin/resellers/:id", (req, res) => {
+    const ok = bridgeStore.deleteReseller(req.params.id);
+    res.json({
+      success: ok,
+      resellers: bridgeStore.getAllResellers(),
+      message: ok ? "\u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u062D\u0630\u0641 \u0634\u062F." : "\u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u06CC\u0627\u0641\u062A \u0646\u0634\u062F."
+    });
+  });
+  app.post("/api/bridge/admin/resellers/quota-order/review", (req, res) => {
+    const { orderId, action, rejectionReason } = req.body;
+    if (!orderId || action !== "approve" && action !== "reject") {
+      return res.status(400).json({ success: false, message: "\u0634\u0646\u0627\u0633\u0647 \u0633\u0641\u0627\u0631\u0634 \u0648 \u0639\u0645\u0644\u06CC\u0627\u062A \u0645\u0639\u062A\u0628\u0631 \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A." });
+    }
+    const result = action === "approve" ? bridgeStore.approveResellerQuotaOrder(String(orderId)) : bridgeStore.rejectResellerQuotaOrder(String(orderId), rejectionReason);
+    res.status(result.success ? 200 : 400).json({
+      ...result,
+      resellers: bridgeStore.getAllResellers(),
+      orders: bridgeStore.getAllResellerQuotaOrders(),
+      logs: bridgeStore.getResellerQuotaLogs().slice(0, 100)
+    });
+  });
+  app.post("/api/bridge/admin/resellers/packages/save", (req, res) => {
+    const { packages, defaultPricePerGB } = req.body;
+    if (!Array.isArray(packages)) {
+      return res.status(400).json({ success: false, message: "\u0644\u06CC\u0633\u062A \u0628\u0633\u062A\u0647\u200C\u0647\u0627 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A." });
+    }
+    const sanitized = packages.filter((p) => p && Number(p.trafficGB) > 0 && Number(p.priceTomans) >= 0).map((p) => ({
+      id: String(p.id || `rpack_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+      title: String(p.title || `\u0628\u0633\u062A\u0647 ${p.trafficGB} \u06AF\u06CC\u06AF\u0627\u0628\u0627\u06CC\u062A`).trim(),
+      trafficGB: Number(p.trafficGB),
+      priceTomans: Number(p.priceTomans),
+      isPopular: Boolean(p.isPopular)
+    }));
+    bridgeStore.setResellerQuotaPackages(sanitized, defaultPricePerGB !== void 0 ? Number(defaultPricePerGB) : void 0);
+    res.json({
+      success: true,
+      quotaPackages: bridgeStore.getResellerQuotaPackages(),
+      defaultPricePerGB: bridgeStore.getSettings().resellerDefaultPricePerGB || 2500,
+      message: "\u062A\u0639\u0631\u0641\u0647\u200C\u0647\u0627 \u0648 \u0628\u0633\u062A\u0647\u200C\u0647\u0627\u06CC \u062D\u062C\u0645 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u0627\u0646 \u0630\u062E\u06CC\u0631\u0647 \u0634\u062F."
+    });
+  });
+  const resellerBaseApkRoot = path2.resolve(apkDir, "resellers");
+  try {
+    if (!fs2.existsSync(resellerBaseApkRoot)) {
+      fs2.mkdirSync(resellerBaseApkRoot, { recursive: true });
+    }
+  } catch {
+  }
+  function getSafeResellerApkPaths(reseller) {
+    const safeId = String(reseller.id).replace(/[^a-zA-Z0-9_-]/g, "");
+    if (!safeId) {
+      throw new Error("\u0634\u0646\u0627\u0633\u0647 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A");
+    }
+    const safeCode = String(reseller.resellerCode).replace(/[^a-zA-Z0-9_-]/g, "") || safeId;
+    const rDir = path2.resolve(resellerBaseApkRoot, safeId);
+    if (!rDir.startsWith(resellerBaseApkRoot + path2.sep)) {
+      throw new Error("\u0645\u0633\u06CC\u0631 \u0646\u0627\u0645\u0639\u062A\u0628\u0631");
+    }
+    const rBaseApk = path2.resolve(rDir, "base.apk");
+    if (!rBaseApk.startsWith(rDir + path2.sep)) {
+      throw new Error("\u0645\u0633\u06CC\u0631 \u0646\u0627\u0645\u0639\u062A\u0628\u0631");
+    }
+    const customFileName = `Cheshmak-Reseller-${safeCode}.apk`;
+    const rCustomApk = path2.resolve(downloadsDir, customFileName);
+    if (!rCustomApk.startsWith(downloadsDir + path2.sep)) {
+      throw new Error("\u0645\u0633\u06CC\u0631 \u062E\u0631\u0648\u062C\u06CC \u0646\u0627\u0645\u0639\u062A\u0628\u0631");
+    }
+    return { safeId, safeCode, rDir, rBaseApk, rCustomApk, customFileName };
+  }
+  app.use("/api/reseller", requireResellerOrAdmin);
+  app.get("/api/reseller/overview", async (req, res) => {
+    try {
+      const auth = req.auth;
+      const targetResellerId = auth.role === "reseller" ? auth.resellerId : String(req.query.resellerId || "");
+      const reseller = targetResellerId ? bridgeStore.findResellerById(targetResellerId) : void 0;
+      if (!reseller) {
+        return res.status(404).json({ success: false, message: "\u062D\u0633\u0627\u0628 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+      }
+      const panelDetail = await getActiveSanaeiInboundsDetailed();
+      const inbounds = panelDetail.inbounds;
+      const resellerInbounds = filterInboundsForReseller(inbounds, reseller.allowedInboundIds);
+      const servers = formatServersList(resellerInbounds);
+      let users = bridgeStore.getResellerUsers(reseller.id);
+      users = await Promise.all(
+        users.map(
+          (u) => u.subscription?.status === "active" ? syncUserSubscriptionWithSanaei(u, inbounds) : Promise.resolve(u)
+        )
+      );
+      const settings = bridgeStore.getSettings();
+      const paths = getSafeResellerApkPaths(reseller);
+      const hasOwnBaseApk = fs2.existsSync(paths.rBaseApk);
+      const hasGlobalBaseApk = fs2.existsSync(baseApkPath);
+      const hasCustomApk = fs2.existsSync(paths.rCustomApk);
+      let customApkSize = 0;
+      let customApkUpdatedAt = 0;
+      let ownBaseApkSize = 0;
+      try {
+        if (hasOwnBaseApk) ownBaseApkSize = fs2.statSync(paths.rBaseApk).size;
+        if (hasCustomApk) {
+          const st = fs2.statSync(paths.rCustomApk);
+          customApkSize = st.size;
+          customApkUpdatedAt = st.mtimeMs;
+        }
+      } catch {
+      }
+      res.json({
+        success: true,
+        reseller: bridgeStore.toPublicReseller(reseller),
+        users,
+        plans: bridgeStore.getResellerPlans(reseller.id),
+        servers,
+        mainPanelStatus: {
+          configured: panelDetail.configured,
+          connected: panelDetail.connected,
+          fromCache: panelDetail.fromCache,
+          errorMessage: panelDetail.errorMessage,
+          totalPanelInbounds: inbounds.length,
+          enabledInbounds: inbounds.filter((i) => i.enable).length,
+          allowedFilteredOut: Array.isArray(reseller.allowedInboundIds) && reseller.allowedInboundIds.length > 0 && inbounds.some((i) => i.enable) && servers.length === 0
+        },
+        quotaPackages: bridgeStore.getResellerQuotaPackages(),
+        orders: bridgeStore.getResellerQuotaOrders(reseller.id),
+        logs: bridgeStore.getResellerQuotaLogs(reseller.id).slice(0, 100),
+        paymentInfo: {
+          bankCardNumber: settings.bankCardNumber || "",
+          bankCardOwner: settings.bankCardOwner || "",
+          bankName: settings.bankName || ""
+        },
+        apkStatus: {
+          hasOwnBaseApk,
+          ownBaseApkSize,
+          hasGlobalBaseApk,
+          canBuildApk: hasOwnBaseApk || hasGlobalBaseApk,
+          hasCustomApk,
+          customApkSize,
+          customApkUpdatedAt,
+          downloadUrl: `/api/bridge/reseller/download-apk/${paths.safeCode}`,
+          staticUrl: `/downloads/${paths.customFileName}`
+        }
+      });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err?.message || "\u062E\u0637\u0627 \u062F\u0631 \u062F\u0631\u06CC\u0627\u0641\u062A \u0627\u0637\u0644\u0627\u0639\u0627\u062A \u067E\u0646\u0644 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC" });
+    }
+  });
+  app.post("/api/reseller/plans/save", (req, res) => {
+    const auth = req.auth;
+    const resellerId = auth.role === "reseller" ? auth.resellerId : String(req.body?.resellerId || "");
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : void 0;
+    if (!reseller) return res.status(404).json({ success: false, message: "\u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+    const rawPlans = req.body?.plans;
+    if (!Array.isArray(rawPlans)) {
+      return res.status(400).json({ success: false, message: "\u0644\u06CC\u0633\u062A \u067E\u0644\u0646\u200C\u0647\u0627 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A." });
+    }
+    const cleanPlans = rawPlans.filter((p) => p && String(p.name || "").trim() && Number(p.trafficGB) > 0 && Number(p.periodDays) > 0).map((p) => ({
+      id: String(p.id || `${reseller.id}_plan_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+      name: String(p.name).trim(),
+      periodDays: Math.max(1, Number(p.periodDays)),
+      trafficGB: Math.max(0.5, Number(p.trafficGB)),
+      priceTokens: Math.max(0, Number(p.priceTokens) || 0),
+      priceTomans: Math.max(0, Number(p.priceTomans) || 0),
+      inboundId: p.inboundId ? Number(p.inboundId) : void 0,
+      isPopular: Boolean(p.isPopular),
+      description: String(p.description || "").trim()
+    }));
+    const saved = bridgeStore.saveResellerPlans(reseller.id, cleanPlans);
+    res.json({ success: true, plans: saved, message: "\u067E\u0644\u0646\u200C\u0647\u0627\u06CC \u0627\u0634\u062A\u0631\u0627\u06A9 \u0627\u062E\u062A\u0635\u0627\u0635\u06CC \u0634\u0645\u0627 \u0630\u062E\u06CC\u0631\u0647 \u0634\u062F." });
+  });
+  app.post("/api/reseller/quota/order", async (req, res) => {
+    try {
+      const auth = req.auth;
+      if (auth.role !== "reseller" || !auth.resellerId) {
+        return res.status(403).json({ success: false, message: "\u0641\u0642\u0637 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u062F \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u062E\u0631\u06CC\u062F \u062D\u062C\u0645 \u062B\u0628\u062A \u06A9\u0646\u062F." });
+      }
+      const reseller = bridgeStore.findResellerById(auth.resellerId);
+      if (!reseller) return res.status(404).json({ success: false, message: "\u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+      const { packageId, customGB, paymentRef, notes } = req.body;
+      let trafficGB = 0;
+      let amountTomans = 0;
+      if (packageId) {
+        const pkg = bridgeStore.getResellerQuotaPackages().find((p) => p.id === packageId);
+        if (pkg) {
+          trafficGB = pkg.trafficGB;
+          amountTomans = pkg.priceTomans;
+        }
+      }
+      if (trafficGB <= 0 && customGB && Number(customGB) > 0) {
+        trafficGB = Math.round(Number(customGB));
+        amountTomans = trafficGB * (reseller.pricePerGBTomans || bridgeStore.getSettings().resellerDefaultPricePerGB || 2500);
+      }
+      if (trafficGB <= 0) {
+        return res.status(400).json({ success: false, message: "\u0628\u0633\u062A\u0647 \u06CC\u0627 \u0645\u0642\u062F\u0627\u0631 \u062D\u062C\u0645 \u0645\u0639\u062A\u0628\u0631 \u0627\u0646\u062A\u062E\u0627\u0628 \u06A9\u0646\u06CC\u062F." });
+      }
+      const order = bridgeStore.createResellerQuotaOrder({
+        id: `rord_${Date.now()}_${crypto3.randomBytes(2).toString("hex")}`,
+        resellerId: reseller.id,
+        resellerUsername: reseller.username,
+        resellerBrandName: reseller.brandName,
+        trafficGB,
+        amountTomans,
+        paymentRef: paymentRef ? String(paymentRef).trim() : "",
+        notes: notes ? String(notes).trim() : "",
+        status: "pending",
+        createdAt: Date.now()
+      });
+      const settings = bridgeStore.getSettings();
+      if (settings.telegramBotToken && settings.telegramAdminChatId) {
+        const tgMsg = `\u{1F4E6} <b>\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u062C\u062F\u06CC\u062F \u062E\u0631\u06CC\u062F \u062D\u062C\u0645 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC</b>
+\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501
+\u{1F3E2} <b>\u0646\u0645\u0627\u06CC\u0646\u062F\u0647:</b> ${escapeTgHtml(reseller.brandName)} (<code>${escapeTgHtml(reseller.username)}</code>)
+\u{1F4CA} <b>\u062D\u062C\u0645 \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC:</b> <b>${trafficGB} \u06AF\u06CC\u06AF\u0627\u0628\u0627\u06CC\u062A</b>
+\u{1F4B0} <b>\u0645\u0628\u0644\u063A:</b> <b>${amountTomans.toLocaleString("fa-IR")} \u062A\u0648\u0645\u0627\u0646</b>
+${order.paymentRef ? `\u{1F9FE} <b>\u0634\u0645\u0627\u0631\u0647 \u067E\u06CC\u06AF\u06CC\u0631\u06CC:</b> <code>${escapeTgHtml(order.paymentRef)}</code>
+` : ""}${order.notes ? `\u{1F4DD} <b>\u062A\u0648\u0636\u06CC\u062D:</b> ${escapeTgHtml(order.notes)}
+` : ""}\u26A0\uFE0F \u062C\u0647\u062A \u062A\u0627\u06CC\u06CC\u062F \u0628\u0647 \u0628\u062E\u0634 \xAB\u0645\u062F\u06CC\u0631\u06CC\u062A \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u0627\u0646\xBB \u062F\u0631 \u067E\u0646\u0644 \u0627\u0635\u0644\u06CC \u0645\u0631\u0627\u062C\u0639\u0647 \u06A9\u0646\u06CC\u062F.`;
+        fetch(`https://api.telegram.org/bot${settings.telegramBotToken}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: settings.telegramAdminChatId, text: tgMsg, parse_mode: "HTML" })
+        }).catch(() => {
+        });
+      }
+      res.json({
+        success: true,
+        order,
+        orders: bridgeStore.getResellerQuotaOrders(reseller.id),
+        message: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u062E\u0631\u06CC\u062F \u062D\u062C\u0645 \u062B\u0628\u062A \u0634\u062F \u0648 \u067E\u0633 \u0627\u0632 \u062A\u0627\u06CC\u06CC\u062F \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC \u0628\u0647 \u0633\u0647\u0645\u06CC\u0647 \u0634\u0645\u0627 \u0627\u0636\u0627\u0641\u0647 \u0645\u06CC\u200C\u0634\u0648\u062F."
+      });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err?.message || "\u062E\u0637\u0627 \u062F\u0631 \u062B\u0628\u062A \u0633\u0641\u0627\u0631\u0634 \u062E\u0631\u06CC\u062F \u062D\u062C\u0645" });
+    }
+  });
+  app.post("/api/reseller/users/adjust-tokens", (req, res) => {
+    const auth = req.auth;
+    const resellerId = auth.role === "reseller" ? auth.resellerId : String(req.body?.resellerId || "");
+    const { userId, tokens } = req.body;
+    const user = bridgeStore.findUserByIdOrEmail(String(userId || ""));
+    if (!user || auth.role === "reseller" && user.resellerId !== resellerId) {
+      return res.status(404).json({ success: false, message: "\u06A9\u0627\u0631\u0628\u0631 \u0645\u062A\u0639\u0644\u0642 \u0628\u0647 \u0627\u06CC\u0646 \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+    }
+    user.tokens = Math.max(0, Number(tokens) || 0);
+    bridgeStore.updateUser(user);
+    res.json({ success: true, user, message: "\u0645\u0648\u062C\u0648\u062F\u06CC \u062A\u0648\u06A9\u0646 \u06A9\u0627\u0631\u0628\u0631 \u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0634\u062F." });
+  });
+  app.post("/api/reseller/users/provision", async (req, res) => {
+    try {
+      const auth = req.auth;
+      const resellerId = auth.role === "reseller" ? auth.resellerId : String(req.body?.resellerId || "");
+      const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : void 0;
+      if (!reseller) return res.status(404).json({ success: false, message: "\u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+      const email = String(req.body?.email || "").trim().toLowerCase();
+      const trafficGB = Number(req.body?.trafficGB || 0);
+      const periodDays = Math.max(1, Number(req.body?.periodDays || 30));
+      const inboundId = req.body?.inboundId ? Number(req.body.inboundId) : void 0;
+      const planName = String(req.body?.planName || `\u0627\u0634\u062A\u0631\u0627\u06A9 \u0627\u062E\u062A\u0635\u0627\u0635\u06CC ${trafficGB} \u06AF\u06CC\u06AF\u0627\u0628\u0627\u06CC\u062A`).trim();
+      if (!email || trafficGB <= 0) {
+        return res.status(400).json({ success: false, message: "\u0627\u06CC\u0645\u06CC\u0644/\u0634\u0646\u0627\u0633\u0647 \u06A9\u0627\u0631\u0628\u0631 \u0648 \u0645\u0642\u062F\u0627\u0631 \u062D\u062C\u0645 \u0645\u0639\u062A\u0628\u0631 \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A." });
+      }
+      const pubReseller = bridgeStore.toPublicReseller(reseller);
+      if (pubReseller.quotaRemainingGB < trafficGB) {
+        return res.status(400).json({
+          success: false,
+          message: `\u0645\u0648\u062C\u0648\u062F\u06CC \u062D\u062C\u0645 \u0634\u0645\u0627 \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A (\u0628\u0627\u0642\u06CC\u200C\u0645\u0627\u0646\u062F\u0647: ${pubReseller.quotaRemainingGB} GB). \u0644\u0637\u0641\u0627\u064B \u0627\u0628\u062A\u062F\u0627 \u062D\u062C\u0645 \u062E\u0631\u06CC\u062F\u0627\u0631\u06CC \u06A9\u0646\u06CC\u062F.`
+        });
+      }
+      let user = bridgeStore.findUserByIdOrEmail(email);
+      if (!user) {
+        user = bridgeStore.createUser({
+          email,
+          name: email.split("@")[0],
+          resellerId: reseller.id,
+          resellerCode: reseller.resellerCode
+        });
+      } else if (user.resellerId && user.resellerId !== reseller.id && auth.role === "reseller") {
+        return res.status(403).json({ success: false, message: "\u0627\u06CC\u0646 \u06A9\u0627\u0631\u0628\u0631 \u0645\u062A\u0639\u0644\u0642 \u0628\u0647 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u062F\u06CC\u06AF\u0631\u06CC \u0627\u0633\u062A." });
+      } else if (!user.resellerId) {
+        user.resellerId = reseller.id;
+        user.resellerCode = reseller.resellerCode;
+      }
+      const trafficBytes = trafficGB * 1024 * 1024 * 1024;
+      const expiryTimeMs = Date.now() + periodDays * 24 * 60 * 60 * 1e3;
+      const provisionResult = await provisionClientOnSanaei({
+        email: user.email,
+        trafficBytes,
+        expiryTimeMs,
+        inboundId,
+        allowedInboundIds: reseller.allowedInboundIds
+      });
+      bridgeStore.consumeResellerQuota(reseller.id, trafficGB, user.email, planName);
+      const oldSub = user.subscription;
+      if (oldSub && oldSub.inboundId && oldSub.clientUuid && oldSub.clientUuid !== provisionResult.client.id) {
+        deleteClientFromSanaei({ inboundId: oldSub.inboundId, clientUuid: oldSub.clientUuid }).catch(() => {
+        });
+      }
+      user.subscription = {
+        status: "active",
+        planId: `manual_${Date.now()}`,
+        planName,
+        trafficTotalGB: trafficGB,
+        trafficTotalBytes: trafficBytes,
+        trafficUsedBytes: 0,
+        trafficUsedGB: 0,
+        trafficRemainingBytes: trafficBytes,
+        trafficRemainingGB: trafficGB,
+        trafficUsedPercent: 0,
+        expiryTime: expiryTimeMs,
+        remainingDays: periodDays,
+        isExpired: false,
+        expiredReason: "none",
+        lastSyncedAt: Date.now(),
+        clientEmail: provisionResult.client.email,
+        clientUuid: provisionResult.client.id,
+        inboundId: provisionResult.inbound.id,
+        inboundRemark: provisionResult.inbound.remark,
+        inboundProtocol: provisionResult.inbound.protocol,
+        inboundPort: provisionResult.inbound.port,
+        configUri: provisionResult.configUri,
+        subUrl: provisionResult.subUrl,
+        subscribedAt: Date.now()
+      };
+      bridgeStore.updateUser(user);
+      res.json({
+        success: true,
+        user,
+        configUri: provisionResult.configUri,
+        reseller: bridgeStore.toPublicReseller(bridgeStore.findResellerById(reseller.id)),
+        message: `\u0627\u0634\u062A\u0631\u0627\u06A9 ${trafficGB} \u06AF\u06CC\u06AF\u0627\u0628\u0627\u06CC\u062A\u06CC \u0628\u0631\u0627\u06CC \u06A9\u0627\u0631\u0628\u0631 \xAB${user.email}\xBB \u0641\u0639\u0627\u0644 \u0634\u062F \u0648 \u0627\u0632 \u0633\u0647\u0645\u06CC\u0647 \u0634\u0645\u0627 \u06A9\u0633\u0631 \u06AF\u0631\u062F\u06CC\u062F.`
+      });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err?.message || "\u062E\u0637\u0627 \u062F\u0631 \u0633\u0627\u062E\u062A \u0627\u0634\u062A\u0631\u0627\u06A9 \u06A9\u0627\u0631\u0628\u0631" });
+    }
+  });
+  app.delete("/api/reseller/users/:userId", (req, res) => {
+    const auth = req.auth;
+    const resellerId = auth.role === "reseller" ? auth.resellerId : void 0;
+    const user = bridgeStore.findUserByIdOrEmail(req.params.userId);
+    if (!user || resellerId && user.resellerId !== resellerId) {
+      return res.status(404).json({ success: false, message: "\u06A9\u0627\u0631\u0628\u0631 \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+    }
+    if (user.subscription?.inboundId && user.subscription?.clientUuid) {
+      deleteClientFromSanaei({
+        inboundId: user.subscription.inboundId,
+        clientUuid: user.subscription.clientUuid
+      }).catch(() => {
+      });
+    }
+    const deleted = bridgeStore.deleteUser(user.id);
+    res.json({ success: deleted, message: deleted ? "\u06A9\u0627\u0631\u0628\u0631 \u062D\u0630\u0641 \u0634\u062F." : "\u062E\u0637\u0627 \u062F\u0631 \u062D\u0630\u0641 \u06A9\u0627\u0631\u0628\u0631" });
+  });
+  app.post("/api/reseller/upload-base-apk", (req, res) => {
+    req.setTimeout(18e5);
+    res.setTimeout(18e5);
+    const auth = req.auth;
+    const resellerId = auth.role === "reseller" ? auth.resellerId : String(req.query.resellerId || "");
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : void 0;
+    if (!reseller) return res.status(404).json({ success: false, message: "\u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+    apkUpload.any()(req, res, (uploadErr) => {
+      if (uploadErr) {
+        return res.status(400).json({
+          success: false,
+          message: `\u062E\u0637\u0627 \u062F\u0631 \u0622\u067E\u0644\u0648\u062F \u0641\u0627\u06CC\u0644: ${uploadErr?.message || "\u062D\u062C\u0645 \u06CC\u0627 \u0641\u0631\u0645\u062A \u0641\u0627\u06CC\u0644 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A."}`
+        });
+      }
+      const files = req.files;
+      const uploadedFile = req.file || (Array.isArray(files) ? files[0] : void 0);
+      if (!uploadedFile || !uploadedFile.path) {
+        return res.status(400).json({ success: false, message: "\u0641\u0627\u06CC\u0644 .apk \u0627\u0631\u0633\u0627\u0644 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A." });
+      }
+      try {
+        const paths = getSafeResellerApkPaths(reseller);
+        if (!fs2.existsSync(paths.rDir)) {
+          fs2.mkdirSync(paths.rDir, { recursive: true });
+        }
+        try {
+          fs2.renameSync(uploadedFile.path, paths.rBaseApk);
+        } catch (moveErr) {
+          if (moveErr?.code === "EXDEV") {
+            fs2.copyFileSync(uploadedFile.path, paths.rBaseApk);
+            fs2.unlinkSync(uploadedFile.path);
+          } else {
+            throw moveErr;
+          }
+        }
+        bridgeStore.updateReseller(reseller.id, { hasCustomBaseApk: true });
+        const stat = fs2.statSync(paths.rBaseApk);
+        res.json({
+          success: true,
+          message: "\u0641\u0627\u06CC\u0644 \u0627\u067E\u0644\u06CC\u06A9\u06CC\u0634\u0646 \u062E\u0627\u0645 (base.apk) \u0627\u062E\u062A\u0635\u0627\u0635\u06CC \u0634\u0645\u0627 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0630\u062E\u06CC\u0631\u0647 \u0634\u062F.",
+          size: stat.size
+        });
+      } catch (err) {
+        try {
+          if (fs2.existsSync(uploadedFile.path)) fs2.unlinkSync(uploadedFile.path);
+        } catch {
+        }
+        res.status(500).json({ success: false, message: err?.message || "\u062E\u0637\u0627 \u062F\u0631 \u0630\u062E\u06CC\u0631\u0647 base.apk \u0646\u0645\u0627\u06CC\u0646\u062F\u0647" });
+      }
+    });
+  });
+  app.post("/api/reseller/build-apk", async (req, res) => {
+    req.setTimeout(6e5);
+    res.setTimeout(6e5);
+    const auth = req.auth;
+    const resellerId = auth.role === "reseller" ? auth.resellerId : String(req.body?.resellerId || "");
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : void 0;
+    if (!reseller) return res.status(404).json({ success: false, message: "\u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+    const paths = getSafeResellerApkPaths(reseller);
+    const sourceApk = fs2.existsSync(paths.rBaseApk) ? paths.rBaseApk : baseApkPath;
+    recentApkLogs = [];
+    broadcastApkLog("============================================================");
+    broadcastApkLog(`[RESELLER APK] Building APK for ${reseller.brandName} (${paths.safeCode})`);
+    try {
+      await runSpawnAsync("pkill -9 -f '[j]ava' || true");
+      try {
+        await runSpawnAsync(
+          "command -v java && command -v keytool && command -v apktool && command -v zipalign && command -v apksigner"
+        );
+      } catch {
+        return res.status(400).json({
+          success: false,
+          code: "BUILD_TOOLS_MISSING",
+          message: "\u0627\u0628\u0632\u0627\u0631\u0647\u0627\u06CC \u0633\u0627\u062E\u062A APK \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u0646\u0635\u0628 \u0646\u06CC\u0633\u062A\u0646\u062F. \u062F\u0631 \u062A\u0631\u0645\u06CC\u0646\u0627\u0644 VPS \u0627\u062C\u0631\u0627 \u06A9\u0646\u06CC\u062F: apt-get update && apt-get install -y default-jre apktool zipalign apksigner"
+        });
+      }
+      if (!fs2.existsSync(sourceApk)) {
+        return res.status(404).json({
+          success: false,
+          code: "BASE_APK_MISSING",
+          message: "\u0641\u0627\u06CC\u0644 \u067E\u0627\u06CC\u0647 base.apk \u06CC\u0627\u0641\u062A \u0646\u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u0641\u0627\u06CC\u0644 \u0627\u067E \u062E\u0627\u0645 (.apk) \u0631\u0627 \u0622\u067E\u0644\u0648\u062F \u06A9\u0646\u06CC\u062F \u06CC\u0627 \u0627\u0632 \u0645\u062F\u06CC\u0631 \u0627\u0635\u0644\u06CC \u0628\u062E\u0648\u0627\u0647\u06CC\u062F \u0641\u0627\u06CC\u0644 \u067E\u0627\u06CC\u0647 \u0631\u0627 \u062F\u0631 \u0633\u0631\u0648\u0631 \u0642\u0631\u0627\u0631 \u062F\u0647\u062F."
+        });
+      }
+      if (!fs2.existsSync(downloadsDir)) {
+        fs2.mkdirSync(downloadsDir, { recursive: true });
+      }
+      if (!fs2.existsSync(keystorePath)) {
+        await runSpawnAsync(
+          `keytool -genkeypair -v -keystore "${keystorePath}" -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Cheshmak,OU=Mobile,O=Cheshmak,L=Tehran,S=Tehran,C=IR"`
+        );
+      }
+      const reqProto = req.headers["x-forwarded-proto"]?.split(",")[0]?.trim() || req.protocol || "http";
+      const reqHost = req.get("host") || `127.0.0.1:${process.env.PORT || 3e3}`;
+      const detectedServerUrl = `${reqProto}://${reqHost}`;
+      const targetServerUrl = req.body?.serverUrl && String(req.body.serverUrl).trim() ? String(req.body.serverUrl).trim().replace(/\/+$/, "") : detectedServerUrl;
+      const workDir = `/tmp/apk_build_${paths.safeCode}`;
+      const unsignedPath = `/tmp/unsigned_${paths.safeCode}.apk`;
+      const alignedPath = `/tmp/aligned_${paths.safeCode}.apk`;
+      broadcastApkLog("[STEP 1/4] Extracting APK assets...");
+      await runSpawnAsync(`rm -rf "${workDir}" "${unsignedPath}" "${alignedPath}"`);
+      await runSpawnAsync(`apktool d -s -r -f "${sourceApk}" -o "${workDir}"`);
+      broadcastApkLog(`[STEP 2/4] Injecting serverUrl + reseller_code (${paths.safeCode}) into assets/config.json...`);
+      const assetsDir = path2.resolve(workDir, "assets");
+      const configJsonPath = path2.resolve(assetsDir, "config.json");
+      if (!fs2.existsSync(assetsDir)) {
+        fs2.mkdirSync(assetsDir, { recursive: true });
+      }
+      let configData = {};
+      if (fs2.existsSync(configJsonPath)) {
+        try {
+          configData = JSON.parse(fs2.readFileSync(configJsonPath, "utf-8"));
+        } catch {
+          configData = {};
+        }
+      }
+      configData.bridge_server_url = targetServerUrl;
+      configData.reseller_code = reseller.resellerCode;
+      configData.brand_name = reseller.brandName;
+      fs2.writeFileSync(configJsonPath, JSON.stringify(configData, null, 2), "utf-8");
+      broadcastApkLog(`[OK] Config written: ${JSON.stringify(configData)}`);
+      broadcastApkLog("[STEP 3/4] Repackaging APK...");
+      await runSpawnAsync(`apktool b -c "${workDir}" -o "${unsignedPath}"`);
+      broadcastApkLog("[STEP 4/4] Aligning & signing APK...");
+      await runSpawnAsync(`zipalign -p -f 4 "${unsignedPath}" "${alignedPath}"`);
+      await runSpawnAsync(`apksigner sign --ks "${keystorePath}" --ks-pass pass:android "${alignedPath}"`);
+      await runSpawnAsync(`mv -f "${alignedPath}" "${paths.rCustomApk}"`);
+      await runSpawnAsync(`rm -rf "${workDir}" "${unsignedPath}" "${alignedPath}"`).catch(() => {
+      });
+      const stat = fs2.statSync(paths.rCustomApk);
+      bridgeStore.updateReseller(reseller.id, {
+        customApkBuiltAt: Date.now(),
+        customApkSize: stat.size
+      });
+      broadcastApkLog(`[SUCCESS] Reseller APK ready: ${paths.customFileName} (${(stat.size / (1024 * 1024)).toFixed(2)} MB)`);
+      res.json({
+        success: true,
+        message: `\u0627\u067E\u0644\u06CC\u06A9\u06CC\u0634\u0646 \u0627\u062E\u062A\u0635\u0627\u0635\u06CC \u0634\u0645\u0627 \u0628\u0627 \u06A9\u062F \u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC ${reseller.resellerCode} \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0633\u0627\u062E\u062A\u0647 \u0648 \u0627\u0645\u0636\u0627 \u0634\u062F!`,
+        resellerCode: reseller.resellerCode,
+        serverUrl: targetServerUrl,
+        downloadUrl: `/api/bridge/reseller/download-apk/${paths.safeCode}`,
+        staticUrl: `/downloads/${paths.customFileName}`,
+        fileSize: stat.size,
+        builtAt: Date.now()
+      });
+    } catch (err) {
+      broadcastApkLog(`[FATAL] Reseller build aborted: ${err?.message || "Unknown error"}`);
+      res.status(500).json({
+        success: false,
+        message: `\u062E\u0637\u0627 \u062F\u0631 \u0633\u0627\u062E\u062A APK \u0627\u062E\u062A\u0635\u0627\u0635\u06CC \u0646\u0645\u0627\u06CC\u0646\u062F\u0647: ${err?.message || "\u062E\u0637\u0627\u06CC \u0646\u0627\u0645\u0634\u062E\u0635"}`
+      });
+    }
+  });
+  app.get("/api/bridge/reseller/download-apk/:code", (req, res) => {
+    const cleanCode = String(req.params.code || "").trim().toUpperCase();
+    const reseller = bridgeStore.findResellerByCode(cleanCode);
+    if (!reseller) {
+      return res.status(404).json({ success: false, message: "\u0646\u0645\u0627\u06CC\u0646\u062F\u06AF\u06CC \u0628\u0627 \u0627\u06CC\u0646 \u06A9\u062F \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
+    }
+    const paths = getSafeResellerApkPaths(reseller);
+    if (!fs2.existsSync(paths.rCustomApk)) {
+      return res.status(404).json({
+        success: false,
+        message: "\u0641\u0627\u06CC\u0644 APK \u0627\u062E\u062A\u0635\u0627\u0635\u06CC \u0627\u06CC\u0646 \u0646\u0645\u0627\u06CC\u0646\u062F\u0647 \u0647\u0646\u0648\u0632 \u0633\u0627\u062E\u062A\u0647 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A."
+      });
+    }
+    res.download(paths.rCustomApk, paths.customFileName);
   });
   const isProd = process.env.NODE_ENV === "production";
   if (!isProd) {

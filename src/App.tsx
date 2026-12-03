@@ -33,27 +33,34 @@ import {
   Sparkles,
   LayoutGrid,
   LogOut,
+  KeyRound,
 } from 'lucide-react';
 import { SanaeiClient, SanaeiInbound, SanaeiPanelProfile } from './types/sanaei';
-import { AuthSessionUser } from './types/bridge';
+import { PanelAuthSession } from './types/bridge';
 import {
   buildClientConfigUri,
   createDemoSanaeiProfile,
   formatBytes,
   formatExpiryStatus,
 } from './utils/sanaeiHelpers';
+import {
+  authFetch,
+  installAuthenticatedFetchInterceptor,
+  setAuthToken,
+  setUnauthorizedHandler,
+} from './utils/authFetch';
 import { PanelConnectionModal } from './components/PanelConnectionModal';
 import { AddClientModal } from './components/AddClientModal';
 import { ClientConfigModal } from './components/ClientConfigModal';
 import { InboundDetailsModal } from './components/InboundDetailsModal';
 import { BridgeManagementView } from './components/BridgeManagementView';
 import { LoginView } from './components/LoginView';
-import { ResellerDashboardView } from './components/ResellerDashboardView';
+import { ResellerPortalView } from './components/ResellerPortalView';
+
+installAuthenticatedFetchInterceptor();
 
 const STORAGE_KEY = 'cheshmak_panel_profiles_v2';
 const ACTIVE_ID_KEY = 'cheshmak_panel_active_id_v2';
-const AUTH_TOKEN_KEY = 'cheshmak_auth_token_v1';
-const AUTH_USER_KEY = 'cheshmak_auth_user_v1';
 
 const EMPTY_PROFILE_PLACEHOLDER: SanaeiPanelProfile = {
   id: 'none',
@@ -72,43 +79,19 @@ const EMPTY_PROFILE_PLACEHOLDER: SanaeiPanelProfile = {
 type ActiveSection = 'inbounds' | 'bridge' | 'clients' | 'servers' | 'manual-connect';
 
 export default function App() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authStatus, setAuthStatus] = useState<{ needsSetup: boolean; defaultAdminUsername: string }>({
+    needsSetup: false,
+    defaultAdminUsername: 'admin',
+  });
+  const [authSession, setAuthSession] = useState<PanelAuthSession | null>(null);
+  const [isAdminPassModalOpen, setIsAdminPassModalOpen] = useState(false);
+  const [adminCurrPass, setAdminCurrPass] = useState('');
+  const [adminNewPass, setAdminNewPass] = useState('');
+  const [adminConfirmPass, setAdminConfirmPass] = useState('');
+  const [isChangingAdminPass, setIsChangingAdminPass] = useState(false);
+
   const [isDark, setIsDark] = useState<boolean>(false);
-  const [panelBrandName, setPanelBrandName] = useState<string>('پنل چشمک');
-
-  useEffect(() => {
-    fetch('/api/auth/branding')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d?.success && d.brandName) {
-          setPanelBrandName(d.brandName);
-          document.title = `${d.brandName} | مدیریت پیشرفته ثنایی و پل ارتباطی`;
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const [authToken, setAuthToken] = useState<string>(() => {
-    try {
-      return localStorage.getItem(AUTH_TOKEN_KEY) || '';
-    } catch {
-      return '';
-    }
-  });
-  const [authUser, setAuthUser] = useState<AuthSessionUser | null>(() => {
-    try {
-      const raw = localStorage.getItem(AUTH_USER_KEY);
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [authChecking, setAuthChecking] = useState<boolean>(() => {
-    try {
-      return Boolean(localStorage.getItem(AUTH_TOKEN_KEY));
-    } catch {
-      return false;
-    }
-  });
   const [profiles, setProfiles] = useState<SanaeiPanelProfile[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -176,73 +159,95 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Verify persisted auth session on mount
+  // Bootstrap authentication session before unlocking Admin or Reseller UI
   useEffect(() => {
-    if (!authToken) {
-      setAuthChecking(false);
-      return;
-    }
-    fetch('/api/auth/me', {
-      headers: { Authorization: `Bearer ${authToken}` },
-    })
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((data) => {
-        if (data?.success && data.user) {
-          setAuthUser(data.user);
-          try {
-            localStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
-          } catch {}
-        } else {
-          throw new Error('Invalid session');
+    installAuthenticatedFetchInterceptor();
+    setUnauthorizedHandler(() => {
+      setAuthToken('');
+      setAuthSession(null);
+    });
+    let mounted = true;
+    (async () => {
+      try {
+        const res = await authFetch('/api/auth/status');
+        const data = await res.json();
+        if (!mounted) return;
+        setAuthStatus({
+          needsSetup: Boolean(data?.needsSetup),
+          defaultAdminUsername: data?.defaultAdminUsername || 'admin',
+        });
+        if (data?.authenticated && data?.session) {
+          const meRes = await authFetch('/api/auth/me');
+          const meData = await meRes.json();
+          if (!mounted) return;
+          if (meData?.authenticated && meData?.session) {
+            setAuthToken(meData.session.token || '');
+            setAuthSession(meData.session);
+          }
         }
-      })
-      .catch(() => {
-        setAuthToken('');
-        setAuthUser(null);
-        try {
-          localStorage.removeItem(AUTH_TOKEN_KEY);
-          localStorage.removeItem(AUTH_USER_KEY);
-        } catch {}
-      })
-      .finally(() => setAuthChecking(false));
+      } catch {
+        // Ignore network errors on initial check; LoginView will allow retry
+      } finally {
+        if (mounted) setAuthLoading(false);
+      }
+    })();
+    return () => {
+      mounted = false;
+      setUnauthorizedHandler(null);
+    };
   }, []);
 
-  const handleLoginSuccess = (token: string, user: AuthSessionUser) => {
-    setAuthToken(token);
-    setAuthUser(user);
+  const syncProfileToServerBridge = async (prof: SanaeiPanelProfile) => {
+    if (!prof || prof.mode !== 'live' || !prof.panelUrl || prof.panelUrl === '—') return;
     try {
-      localStorage.setItem(AUTH_TOKEN_KEY, token);
-      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
-    } catch {}
+      await authFetch('/api/bridge/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sanaeiPanelUrl: prof.panelUrl,
+          sanaeiWebBasePath: prof.webBasePath || '/',
+          sanaeiUsername: prof.username && prof.username !== 'api-token' ? prof.username : '',
+          sanaeiPassword: prof.password || '',
+          sanaeiApiToken: prof.apiToken || '',
+          sanaeiTwoFactorCode: prof.twoFactorCode || '',
+          sanaeiSessionCookie: prof.sessionCookie || '',
+          sanaeiCachedInbounds: Array.isArray(prof.inbounds) ? prof.inbounds : [],
+          allowInsecure: prof.allowInsecure ?? true,
+        }),
+      });
+    } catch {
+      // ignore background bridge sync errors
+    }
   };
 
-  const handleLogout = () => {
-    setAuthToken('');
-    setAuthUser(null);
-    try {
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      localStorage.removeItem(AUTH_USER_KEY);
-    } catch {}
-  };
-
-  // On load, only sync if the logged-in user is admin and server's bridge_store.json already has a saved Sanaei panel
+  // Only sync saved Sanaei panel after authenticated as Main Admin
   useEffect(() => {
-    if (authUser?.role !== 'admin') return;
-    fetch('/api/bridge/admin/overview')
+    if (!authSession || authSession.role !== 'admin') return;
+    authFetch('/api/bridge/admin/overview')
       .then((r) => r.json())
       .then((overview) => {
         const s = overview?.settings;
-        if (s && s.sanaeiPanelUrl && s.sanaeiPanelUrl.trim() && s.sanaeiUsername) {
+        const hasServerCreds = Boolean(
+          s &&
+            s.sanaeiPanelUrl &&
+            s.sanaeiPanelUrl.trim() &&
+            (s.sanaeiUsername || s.sanaeiApiToken || s.sanaeiSessionCookie)
+        );
+
+        if (hasServerCreds) {
           const alreadyExists = profiles.some((p) => p.panelUrl === s.sanaeiPanelUrl);
           if (!alreadyExists) {
-            fetch('/api/sanaei/connect', {
+            authFetch('/api/sanaei/connect', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 panelUrl: s.sanaeiPanelUrl,
                 webBasePath: s.sanaeiWebBasePath || '/',
-                username: s.sanaeiUsername,
+                username: s.sanaeiUsername || '',
                 password: s.sanaeiPassword || '',
+                apiToken: s.sanaeiApiToken || '',
+                twoFactorCode: s.sanaeiTwoFactorCode || '',
+                sessionCookie: s.sanaeiSessionCookie || '',
                 allowInsecure: s.allowInsecure ?? true,
               }),
             })
@@ -254,9 +259,11 @@ export default function App() {
                     name: `پنل ثنایی (${data.hostname || 'سرور اصلی'})`,
                     panelUrl: s.sanaeiPanelUrl,
                     webBasePath: s.sanaeiWebBasePath || '/',
-                    username: s.sanaeiUsername,
+                    username: s.sanaeiUsername || 'api-token',
                     password: s.sanaeiPassword || '',
-                    sessionCookie: data.sessionCookie || '',
+                    apiToken: s.sanaeiApiToken || '',
+                    twoFactorCode: s.sanaeiTwoFactorCode || '',
+                    sessionCookie: data.sessionCookie || s.sanaeiSessionCookie || '',
                     allowInsecure: s.allowInsecure ?? true,
                     mode: 'live',
                     hostname: data.hostname || 'localhost',
@@ -273,10 +280,18 @@ export default function App() {
               })
               .catch(() => {});
           }
+        } else {
+          // Server bridge store has no Sanaei panel saved yet, but browser localStorage already has a live profile: push it to server!
+          const localLive =
+            profiles.find((p) => p.id === activeProfileId && p.mode === 'live') ||
+            profiles.find((p) => p.mode === 'live');
+          if (localLive) {
+            syncProfileToServerBridge(localLive);
+          }
         }
       })
       .catch(() => {});
-  }, []);
+  }, [authSession]);
 
   useEffect(() => {
     try {
@@ -314,6 +329,9 @@ export default function App() {
       return [newProf, ...prev];
     });
     setActiveProfileId(newProf.id);
+    if (newProf.mode === 'live') {
+      syncProfileToServerBridge(newProf);
+    }
     if (newProf.inbounds.length > 0) {
       setExpandedInboundIds([newProf.inbounds[0].id]);
     }
@@ -327,10 +345,13 @@ export default function App() {
     if (next.length > 0) {
       if (activeProfile.id === id) {
         setActiveProfileId(next[0].id);
+        if (next[0].mode === 'live') {
+          syncProfileToServerBridge(next[0]);
+        }
       }
     } else {
       setActiveProfileId('');
-      fetch('/api/bridge/admin/settings', {
+      authFetch('/api/bridge/admin/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -358,14 +379,15 @@ export default function App() {
 
     setIsSyncing(true);
     try {
-      const res = await fetch('/api/sanaei/connect', {
+      const res = await authFetch('/api/sanaei/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           panelUrl: activeProfile.panelUrl,
           webBasePath: activeProfile.webBasePath,
-          username: activeProfile.username,
+          username: activeProfile.username === 'api-token' ? '' : activeProfile.username,
           password: activeProfile.password,
+          apiToken: activeProfile.apiToken,
           twoFactorCode: activeProfile.twoFactorCode,
           sessionCookie: activeProfile.sessionCookie,
           allowInsecure: activeProfile.allowInsecure,
@@ -407,7 +429,7 @@ export default function App() {
 
     setInlineLoading(true);
     try {
-      const response = await fetch('/api/sanaei/connect', {
+      const response = await authFetch('/api/sanaei/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -478,7 +500,7 @@ export default function App() {
   const handleResetClientTraffic = async (inbound: SanaeiInbound, client: SanaeiClient) => {
     if (activeProfile.mode === 'live') {
       try {
-        const res = await fetch('/api/sanaei/reset-client-traffic', {
+        const res = await authFetch('/api/sanaei/reset-client-traffic', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -641,28 +663,89 @@ export default function App() {
     return `Tag: ${inb.tag}`;
   };
 
-  if (authChecking) {
+  const handleAuthenticated = (session: PanelAuthSession) => {
+    setAuthToken(session.token || '');
+    setAuthSession(session);
+    setAuthStatus((prev) => ({ ...prev, needsSetup: false }));
+  };
+
+  const handleLogout = async () => {
+    try {
+      await authFetch('/api/auth/logout', { method: 'POST' });
+    } catch {}
+    setAuthToken('');
+    setAuthSession(null);
+    try {
+      const res = await authFetch('/api/auth/status');
+      const data = await res.json();
+      setAuthStatus({
+        needsSetup: Boolean(data?.needsSetup),
+        defaultAdminUsername: data?.defaultAdminUsername || 'admin',
+      });
+    } catch {}
+  };
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (adminNewPass.length < 4) {
+      showNotice('رمز عبور جدید باید حداقل ۴ کاراکتر باشد.', 'error');
+      return;
+    }
+    if (adminNewPass !== adminConfirmPass) {
+      showNotice('رمز عبور جدید و تکرار آن مطابقت ندارند.', 'error');
+      return;
+    }
+    setIsChangingAdminPass(true);
+    try {
+      const res = await authFetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: adminCurrPass, newPassword: adminNewPass }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        showNotice(data.message || 'رمز عبور مدیر اصلی با موفقیت تغییر یافت.');
+        setIsAdminPassModalOpen(false);
+        setAdminCurrPass('');
+        setAdminNewPass('');
+        setAdminConfirmPass('');
+      } else {
+        showNotice(data?.message || 'خطا در تغییر رمز عبور', 'error');
+      }
+    } catch (err: any) {
+      showNotice(err?.message || 'خطا در ارتباط با سرور', 'error');
+    } finally {
+      setIsChangingAdminPass(false);
+    }
+  };
+
+  if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-200">
-        <div className="flex items-center gap-3 text-sm">
-          <Loader2 className="w-5 h-5 animate-spin text-sky-500" />
-          <span>در حال بررسی نشست کاربری...</span>
-        </div>
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F4F7FE] dark:bg-slate-950 text-slate-700 dark:text-slate-300 gap-3">
+        <Loader2 className="w-8 h-8 animate-spin text-[#0061FF]" />
+        <div className="text-xs font-bold">در حال بررسی وضعیت احراز هویت پنل چشمک...</div>
       </div>
     );
   }
 
-  if (!authUser || !authToken) {
-    return <LoginView onLoginSuccess={handleLoginSuccess} />;
+  if (!authSession) {
+    return (
+      <LoginView
+        needsSetup={authStatus.needsSetup}
+        defaultAdminUsername={authStatus.defaultAdminUsername}
+        isDark={isDark}
+        onToggleDark={() => setIsDark(!isDark)}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
   }
 
-  if (authUser.role === 'reseller') {
+  if (authSession.role === 'reseller') {
     return (
-      <ResellerDashboardView
-        authToken={authToken}
-        authUser={authUser}
+      <ResellerPortalView
+        session={authSession}
         isDark={isDark}
-        onToggleTheme={() => setIsDark(!isDark)}
+        onToggleDark={() => setIsDark(!isDark)}
         onLogout={handleLogout}
       />
     );
@@ -684,7 +767,7 @@ export default function App() {
           <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] flex items-center justify-center text-white shadow-md shadow-blue-500/25">
             <Eye className="w-5 h-5" />
           </span>
-          <span>{panelBrandName} · نسخه ۴</span>
+          <span>پنل چشمک · نسخه ۴</span>
         </a>
 
         {/* Zone 2: 5 concise single-line navigation links */}
@@ -904,6 +987,9 @@ export default function App() {
                         key={prof.id}
                         onClick={() => {
                           setActiveProfileId(prof.id);
+                          if (prof.mode === 'live') {
+                            syncProfileToServerBridge(prof);
+                          }
                           if (prof.inbounds.length > 0) {
                             setExpandedInboundIds([prof.inbounds[0].id]);
                           }
@@ -936,7 +1022,7 @@ export default function App() {
 
           {/* Sidebar Footer: Theme Switch & Connection Guide */}
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">حالت نمایش پنل</span>
               <button
                 type="button"
@@ -956,16 +1042,28 @@ export default function App() {
                 )}
               </button>
             </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 rounded-xl transition-colors cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>خروج از حساب ({authUser.username})</span>
-            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setIsAdminPassModalOpen(true)}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#0061FF]" />
+                تغییر رمز
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/50 rounded-xl transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                خروج از پنل
+              </button>
+            </div>
+
             <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
-              پنل چشمک نسخه ۴.۰ — پشتیبانی کامل از پنل‌های ثنایی (3X-UI و X-UI) و پل ارتباطی اپلیکیشن.
+              پنل چشمک نسخه ۴.۰ — واردشده با حساب مدیر کل (<span className="font-mono">{authSession.username}</span>).
             </p>
           </div>
         </aside>
@@ -1966,6 +2064,9 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 setActiveProfileId(prof.id);
+                                if (prof.mode === 'live') {
+                                  syncProfileToServerBridge(prof);
+                                }
                                 setActiveSection('inbounds');
                               }}
                               className="px-3.5 py-1.5 text-xs font-semibold text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/50 rounded-lg hover:bg-sky-100 transition-colors"
@@ -2003,14 +2104,7 @@ export default function App() {
 
           {/* SECTION 5: MOBILE APP BRIDGE (USERS, SIMULATOR, PROMPT & API DOCS) */}
           {activeSection === 'bridge' && (
-            <BridgeManagementView
-            onRefreshPanel={handleRefreshActivePanel}
-            authToken={authToken}
-            onBrandChange={(b) => {
-              setPanelBrandName(b);
-              document.title = `${b} | مدیریت پیشرفته ثنایی و پل ارتباطی`;
-            }}
-          />
+            <BridgeManagementView onRefreshPanel={handleRefreshActivePanel} />
           )}
         </main>
       </div>
@@ -2056,6 +2150,77 @@ export default function App() {
         inbound={inspectInbound}
         profile={activeProfile}
       />
+
+      {isAdminPassModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-[#0061FF]" />
+                تغییر رمز عبور مدیر اصلی
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsAdminPassModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleChangeAdminPassword} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold mb-1">رمز عبور فعلی</label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required
+                  value={adminCurrPass}
+                  onChange={(e) => setAdminCurrPass(e.target.value)}
+                  className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">رمز عبور جدید</label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required
+                  value={adminNewPass}
+                  onChange={(e) => setAdminNewPass(e.target.value)}
+                  className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">تکرار رمز عبور جدید</label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required
+                  value={adminConfirmPass}
+                  onChange={(e) => setAdminConfirmPass(e.target.value)}
+                  className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAdminPassModalOpen(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 dark:bg-slate-800 rounded-xl"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  disabled={isChangingAdminPass}
+                  className="px-5 py-2 text-xs font-bold text-white bg-[#0061FF] hover:bg-[#0052D6] rounded-xl cursor-pointer"
+                >
+                  {isChangingAdminPass ? 'در حال ذخیره...' : 'ذخیره رمز جدید'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

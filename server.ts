@@ -2,7 +2,6 @@ import express from 'express';
 import http from 'http';
 import https from 'https';
 import path from 'path';
-import os from 'os';
 import fs from 'fs';
 import crypto from 'crypto';
 import multer from 'multer';
@@ -14,11 +13,13 @@ import {
   provisionClientOnSanaei,
   formatServersList,
   getActiveSanaeiInbounds,
+  getActiveSanaeiInboundsDetailed,
+  filterInboundsForReseller,
   syncUserSubscriptionWithSanaei,
   deleteClientFromSanaei,
 } from './bridgeService';
 import { buildClientConfigUri } from './src/utils/sanaeiHelpers';
-import { AuthSessionUser, BridgePlan, BridgeReseller, BridgeUser } from './src/types/bridge';
+import { BridgePlan } from './src/types/bridge';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -616,169 +617,177 @@ async function fetchOnlineClients(session: AuthSession, allowInsecure = true): P
   return [];
 }
 
-// ==========================================
-// ROLE-BASED AUTH & RESELLER HELPERS
-// ==========================================
-function signAuthToken(payload: AuthSessionUser): string {
-  const secret = bridgeStore.getAuthSecret();
-  const data = {
-    ...payload,
-    exp: Date.now() + 7 * 24 * 60 * 60 * 1000, // 7 days
-  };
-  const encoded = Buffer.from(JSON.stringify(data)).toString('base64url');
-  const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+const SESSION_COOKIE_NAME = 'cheshmak_session';
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getSessionSecret(): string {
+  return (process.env.SESSION_SECRET || '').trim() || EPHEMERAL_SESSION_SECRET;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPasswordHash(password: string, stored: string): boolean {
+  if (!stored || !stored.includes(':')) return false;
+  const [salt, keyHex] = stored.split(':');
+  if (!salt || !keyHex) return false;
+  try {
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    const derived = crypto.scryptSync(password, salt, 64);
+    if (keyBuf.length !== derived.length) return false;
+    return crypto.timingSafeEqual(keyBuf, derived);
+  } catch {
+    return false;
+  }
+}
+
+function safeTimingEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(String(a), 'utf-8');
+  const bufB = Buffer.from(String(b), 'utf-8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+interface AuthTokenPayload {
+  role: 'admin' | 'reseller';
+  username: string;
+  displayName: string;
+  resellerId?: string;
+  resellerCode?: string;
+  brandName?: string;
+  exp: number;
+}
+
+function signSessionToken(payload: Omit<AuthTokenPayload, 'exp'>, ttlMs = 7 * 24 * 60 * 60 * 1000): string {
+  const body: AuthTokenPayload = { ...payload, exp: Date.now() + ttlMs };
+  const encoded = Buffer.from(JSON.stringify(body), 'utf-8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
 }
 
-function verifyAuthToken(token: string): (AuthSessionUser & { exp: number }) | null {
+function verifySessionToken(token: string): AuthTokenPayload | null {
+  if (!token || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
+  if (!safeTimingEqual(sig, expectedSig)) return null;
   try {
-    const [encoded, sig] = String(token || '').split('.');
-    if (!encoded || !sig) return null;
-    const secret = bridgeStore.getAuthSecret();
-    const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
-    if (sig.length !== expectedSig.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
-      return null;
-    }
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8'));
-    if (!parsed || !parsed.role || !parsed.exp || Date.now() > parsed.exp) {
-      return null;
-    }
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as AuthTokenPayload;
+    if (!parsed || !parsed.exp || parsed.exp <= Date.now()) return null;
+    if (parsed.role !== 'admin' && parsed.role !== 'reseller') return null;
     return parsed;
   } catch {
     return null;
   }
 }
 
-function extractAuthSession(req: express.Request): (AuthSessionUser & { exp: number }) | null {
-  const authHeader = String(req.headers.authorization || '');
-  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const token = bearer || String(req.headers['x-auth-token'] || req.query.authToken || '');
-  if (!token) return null;
-  return verifyAuthToken(token);
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      try {
+        result[k] = decodeURIComponent(v);
+      } catch {
+        result[k] = v;
+      }
+    }
+  }
+  return result;
 }
 
-function requireAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const session = extractAuthSession(req);
-  if (!session || session.role !== 'admin') {
-    return res.status(401).json({
-      success: false,
-      code: 'ADMIN_UNAUTHORIZED',
-      message: 'دسترسی غیرمجاز. لطفاً با حساب مدیر کل وارد شوید.',
-    });
+function extractRequestAuth(req: express.Request): { payload: AuthTokenPayload | null; viaCookie: boolean } {
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const payload = verifySessionToken(token);
+    if (payload) return { payload, viaCookie: false };
   }
-  (req as any).authUser = session;
-  next();
+  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  if (queryToken) {
+    const payload = verifySessionToken(queryToken);
+    if (payload) return { payload, viaCookie: false };
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    const payload = verifySessionToken(cookieToken);
+    if (payload) return { payload, viaCookie: true };
+  }
+  return { payload: null, viaCookie: false };
 }
 
-function requireResellerAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const session = extractAuthSession(req);
-  if (!session || session.role !== 'reseller') {
-    return res.status(401).json({
-      success: false,
-      code: 'RESELLER_UNAUTHORIZED',
-      message: 'دسترسی غیرمجاز. لطفاً با حساب نماینده وارد شوید.',
-    });
+function setSessionCookie(req: express.Request, res: express.Response, token: string) {
+  const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const maxAgeSec = 7 * 24 * 60 * 60;
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+  ];
+  if (isHttps) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
   }
-  const reseller = bridgeStore.getResellerById(session.id);
-  if (!reseller) {
-    return res.status(401).json({
-      success: false,
-      code: 'RESELLER_NOT_FOUND',
-      message: 'حساب نماینده یافت نشد.',
-    });
-  }
-  if (!reseller.isActive) {
-    return res.status(403).json({
-      success: false,
-      code: 'RESELLER_DISABLED',
-      message: 'حساب کاربری نماینده غیرفعال شده است. لطفاً با مدیر کل تماس بگیرید.',
-    });
-  }
-  (req as any).authUser = session;
-  (req as any).reseller = reseller;
-  next();
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function resolveResellerFromRequest(
-  req: express.Request,
-  user?: BridgeUser
-): { reseller?: BridgeReseller; errorStatus?: number; errorCode?: string; errorMessage?: string } {
-  const rawCode =
-    (req.headers['x-reseller-code'] as string) ||
-    req.body?.resellerCode ||
-    req.body?.connectionCode ||
-    (req.query?.resellerCode as string) ||
-    (req.query?.connectionCode as string) ||
-    '';
-  const cleanCode = String(rawCode).trim();
-
-  if (cleanCode) {
-    const found = bridgeStore.findResellerByConnectionCode(cleanCode);
-    if (!found) {
-      return {
-        errorStatus: 404,
-        errorCode: 'INVALID_RESELLER_CODE',
-        errorMessage: 'کد اتصال نماینده (Reseller Connection Code) نامعتبر است.',
-      };
-    }
-    if (!found.isActive) {
-      return {
-        errorStatus: 403,
-        errorCode: 'RESELLER_DISABLED',
-        errorMessage: 'حساب این نماینده توسط مدیر غیرفعال شده است.',
-      };
-    }
-    return { reseller: found };
+function clearSessionCookie(req: express.Request, res: express.Response) {
+  const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const parts = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'Max-Age=0', 'HttpOnly'];
+  if (isHttps) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
   }
-
-  if (user?.resellerId) {
-    const found = bridgeStore.getResellerById(user.resellerId);
-    if (!found) {
-      return {
-        errorStatus: 403,
-        errorCode: 'RESELLER_NOT_FOUND',
-        errorMessage: 'نماینده مرتبط با این کاربر یافت نشد.',
-      };
-    }
-    if (!found.isActive) {
-      return {
-        errorStatus: 403,
-        errorCode: 'RESELLER_DISABLED',
-        errorMessage: 'حساب نماینده مرتبط با این اشتراک غیرفعال است.',
-      };
-    }
-    return { reseller: found };
-  }
-
-  return {};
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function formatResellerSummary(reseller: BridgeReseller, usersCount?: number) {
-  const totalBytes = Math.max(0, reseller.totalQuotaBytes || 0);
-  const usedBytes = Math.max(0, reseller.usedQuotaBytes || 0);
-  const remainingBytes = Math.max(0, totalBytes - usedBytes);
-  const toGB = (b: number) => Math.round((b / (1024 * 1024 * 1024)) * 100) / 100;
-  return {
-    id: reseller.id,
-    username: reseller.username,
-    name: reseller.name,
-    isActive: reseller.isActive,
-    connectionCode: reseller.connectionCode,
-    allowedInboundIds: reseller.allowedInboundIds || [],
-    totalQuotaBytes: totalBytes,
-    usedQuotaBytes: usedBytes,
-    remainingQuotaBytes: remainingBytes,
-    totalQuotaGB: toGB(totalBytes),
-    usedQuotaGB: toGB(usedBytes),
-    remainingQuotaGB: toGB(remainingBytes),
-    usersCount: usersCount ?? bridgeStore.getUsersByReseller(reseller.id).length,
-    createdAt: reseller.createdAt,
-    updatedAt: reseller.updatedAt,
-  };
+function getAdminAuthConfig(): {
+  needsSetup: boolean;
+  adminUsername: string;
+  envConfigured: boolean;
+} {
+  const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+  const envUser = (process.env.ADMIN_USERNAME || '').trim() || 'admin';
+  const settings = bridgeStore.getSettings();
+  if (envPass) {
+    return { needsSetup: false, adminUsername: envUser, envConfigured: true };
+  }
+  if (settings.adminPasswordHash) {
+    return {
+      needsSetup: false,
+      adminUsername: (settings.adminUsername || 'admin').trim(),
+      envConfigured: false,
+    };
+  }
+  if (settings.adminPassword && settings.adminPassword.trim()) {
+    return {
+      needsSetup: false,
+      adminUsername: (settings.adminUsername || 'admin').trim(),
+      envConfigured: false,
+    };
+  }
+  return { needsSetup: true, adminUsername: envUser, envConfigured: false };
+}
+
+function sanitizePublicSettings(settings: any) {
+  const { adminPasswordHash: _h, adminPassword: _p, sanaeiCachedInbounds: _ci, ...safe } = settings || {};
+  return safe;
 }
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '200mb' }));
   app.use(express.urlencoded({ extended: true, limit: '200mb' }));
 
@@ -804,16 +813,25 @@ async function startServer() {
     console.warn('Could not create required public directories:', err);
   }
 
-  // Auto-generate Android signing keystore if missing
+  // Auto-generate Android signing keystore if missing (only when JDK keytool is installed)
   if (!fs.existsSync(keystorePath)) {
     try {
-      execSync(
-        `keytool -genkeypair -v -keystore "${keystorePath}" -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NovaShield,OU=Mobile,O=Nova,L=Tehran,S=Tehran,C=IR"`,
-        { stdio: 'pipe' }
-      );
-      console.log('Generated Android signing keystore at:', keystorePath);
+      let hasKeytool = false;
+      try {
+        execSync('command -v keytool', { stdio: 'ignore' });
+        hasKeytool = true;
+      } catch {
+        hasKeytool = false;
+      }
+      if (hasKeytool) {
+        execSync(
+          `keytool -genkeypair -v -keystore "${keystorePath}" -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NovaShield,OU=Mobile,O=Nova,L=Tehran,S=Tehran,C=IR"`,
+          { stdio: 'pipe' }
+        );
+        console.log('Generated Android signing keystore at:', keystorePath);
+      }
     } catch (err: any) {
-      console.warn('Could not auto-generate keystore on startup (keytool may not be installed yet):', err?.message || err);
+      console.warn('Could not auto-generate keystore on startup:', err?.message || err);
     }
   }
 
@@ -883,6 +901,324 @@ async function startServer() {
     res.status(404).send('dist.tar.gz not found');
   });
 
+  // ============================================================================
+  // PANEL AUTHENTICATION ROUTES (Master Admin + Resellers)
+  // ============================================================================
+  const validateCookieMutationOrigin = (req: express.Request, viaCookie: boolean): boolean => {
+    if (!viaCookie || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
+    if (req.headers['x-requested-with']) return true;
+    const origin = String(req.headers.origin || '');
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    if (origin && expectedHost) {
+      try {
+        return new URL(origin).host === expectedHost;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  const requireAdmin: express.RequestHandler = (req, res, next) => {
+    const { payload, viaCookie } = extractRequestAuth(req);
+    if (!payload) {
+      return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', message: 'لطفاً ابتدا وارد پنل مدیریت شوید.' });
+    }
+    if (!validateCookieMutationOrigin(req, viaCookie)) {
+      return res.status(403).json({ success: false, message: 'درخواست نامعتبر است.' });
+    }
+    if (payload.role !== 'admin') {
+      return res.status(403).json({ success: false, code: 'FORBIDDEN', message: 'دسترسی فقط برای مدیر اصلی مجاز است.' });
+    }
+    (req as any).auth = payload;
+    next();
+  };
+
+  const requireResellerOrAdmin: express.RequestHandler = (req, res, next) => {
+    const { payload, viaCookie } = extractRequestAuth(req);
+    if (!payload) {
+      return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', message: 'لطفاً ابتدا وارد حساب کاربری خود شوید.' });
+    }
+    if (!validateCookieMutationOrigin(req, viaCookie)) {
+      return res.status(403).json({ success: false, message: 'درخواست نامعتبر است.' });
+    }
+    if (payload.role === 'reseller') {
+      const reseller = payload.resellerId ? bridgeStore.findResellerById(payload.resellerId) : undefined;
+      if (!reseller || reseller.status !== 'active') {
+        return res.status(403).json({ success: false, code: 'RESELLER_SUSPENDED', message: 'حساب نمایندگی شما غیرفعال یا حذف شده است.' });
+      }
+    }
+    (req as any).auth = payload;
+    next();
+  };
+
+  app.get('/api/auth/status', (req, res) => {
+    const cfg = getAdminAuthConfig();
+    const { payload } = extractRequestAuth(req);
+    let activeSession: any = null;
+    if (payload) {
+      if (payload.role === 'reseller') {
+        const r = payload.resellerId ? bridgeStore.findResellerById(payload.resellerId) : undefined;
+        if (r && r.status === 'active') {
+          activeSession = {
+            role: 'reseller',
+            username: r.username,
+            displayName: r.displayName,
+            resellerId: r.id,
+            resellerCode: r.resellerCode,
+            brandName: r.brandName,
+          };
+        }
+      } else {
+        activeSession = {
+          role: 'admin',
+          username: payload.username,
+          displayName: payload.displayName,
+        };
+      }
+    }
+    res.json({
+      success: true,
+      needsSetup: cfg.needsSetup,
+      defaultAdminUsername: cfg.adminUsername,
+      envConfigured: cfg.envConfigured,
+      authenticated: Boolean(activeSession),
+      session: activeSession,
+    });
+  });
+
+  // One-time bootstrap claim route when neither process.env.ADMIN_PASSWORD nor stored hash is configured yet
+  app.post('/api/auth/setup-admin', (req, res) => {
+    const cfg = getAdminAuthConfig();
+    if (!cfg.needsSetup) {
+      return res.status(403).json({
+        success: false,
+        message: 'حساب مدیر اصلی قبلاً تنظیم شده است. لطفاً از صفحه ورود استفاده کنید.',
+      });
+    }
+    const username = String(req.body?.username || cfg.adminUsername || 'admin').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    if (!username || username.length < 3) {
+      return res.status(400).json({ success: false, message: 'نام کاربری مدیر باید حداقل ۳ کاراکتر باشد.' });
+    }
+    if (!password || password.length < 4) {
+      return res.status(400).json({ success: false, message: 'رمز عبور مدیر باید حداقل ۴ کاراکتر باشد.' });
+    }
+    const passwordHash = hashPassword(password);
+    bridgeStore.updateSettings({
+      adminUsername: username,
+      adminPasswordHash: passwordHash,
+      adminPassword: '',
+    });
+    const token = signSessionToken({
+      role: 'admin',
+      username,
+      displayName: 'مدیر کل سیستم',
+    });
+    setSessionCookie(req, res, token);
+    res.json({
+      success: true,
+      message: 'حساب مدیر اصلی با موفقیت راه‌اندازی شد.',
+      session: {
+        token,
+        role: 'admin',
+        username,
+        displayName: 'مدیر کل سیستم',
+      },
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    if (!username || !password) {
+      return res.status(400).json({ success: false, message: 'نام کاربری و رمز عبور الزامی است.' });
+    }
+
+    const cfg = getAdminAuthConfig();
+    if (cfg.needsSetup) {
+      return res.status(400).json({
+        success: false,
+        code: 'SETUP_REQUIRED',
+        message: 'ابتدا باید رمز عبور اولیه مدیر اصلی را در فرم راه‌اندازی تعیین کنید.',
+      });
+    }
+
+    // 1. Check Main Admin credentials
+    const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+    const envUser = ((process.env.ADMIN_USERNAME || '').trim() || 'admin').toLowerCase();
+    const settings = bridgeStore.getSettings();
+
+    if (envPass) {
+      if (safeTimingEqual(username, envUser) && safeTimingEqual(password, envPass)) {
+        const token = signSessionToken({
+          role: 'admin',
+          username: envUser,
+          displayName: 'مدیر کل سیستم',
+        });
+        setSessionCookie(req, res, token);
+        return res.json({
+          success: true,
+          session: { token, role: 'admin', username: envUser, displayName: 'مدیر کل سیستم' },
+        });
+      }
+    } else {
+      const storedAdminUser = (settings.adminUsername || 'admin').trim().toLowerCase();
+      let adminPassOk = false;
+      if (settings.adminPasswordHash) {
+        adminPassOk = verifyPasswordHash(password, settings.adminPasswordHash);
+      } else if (settings.adminPassword) {
+        adminPassOk = safeTimingEqual(password, settings.adminPassword);
+        if (adminPassOk && safeTimingEqual(username, storedAdminUser)) {
+          // Upgrade legacy plaintext admin password to scrypt hash automatically
+          bridgeStore.updateSettings({ adminPasswordHash: hashPassword(password), adminPassword: '' });
+        }
+      }
+      if (safeTimingEqual(username, storedAdminUser) && adminPassOk) {
+        const token = signSessionToken({
+          role: 'admin',
+          username: storedAdminUser,
+          displayName: 'مدیر کل سیستم',
+        });
+        setSessionCookie(req, res, token);
+        return res.json({
+          success: true,
+          session: { token, role: 'admin', username: storedAdminUser, displayName: 'مدیر کل سیستم' },
+        });
+      }
+    }
+
+    // 2. Check Reseller credentials
+    const reseller = bridgeStore.findResellerByUsername(username);
+    if (reseller && verifyPasswordHash(password, reseller.passwordHash)) {
+      if (reseller.status !== 'active') {
+        return res.status(403).json({
+          success: false,
+          message: 'حساب نمایندگی شما توسط مدیر اصلی مسدود شده است.',
+        });
+      }
+      const token = signSessionToken({
+        role: 'reseller',
+        username: reseller.username,
+        displayName: reseller.displayName,
+        resellerId: reseller.id,
+        resellerCode: reseller.resellerCode,
+        brandName: reseller.brandName,
+      });
+      setSessionCookie(req, res, token);
+      return res.json({
+        success: true,
+        session: {
+          token,
+          role: 'reseller',
+          username: reseller.username,
+          displayName: reseller.displayName,
+          resellerId: reseller.id,
+          resellerCode: reseller.resellerCode,
+          brandName: reseller.brandName,
+        },
+      });
+    }
+
+    return res.status(401).json({
+      success: false,
+      message: 'نام کاربری یا رمز عبور نادرست است.',
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ success: true });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const { payload } = extractRequestAuth(req);
+    if (!payload) {
+      return res.status(401).json({ success: false, authenticated: false });
+    }
+    if (payload.role === 'reseller') {
+      const r = payload.resellerId ? bridgeStore.findResellerById(payload.resellerId) : undefined;
+      if (!r || r.status !== 'active') {
+        return res.status(401).json({ success: false, authenticated: false });
+      }
+      const token = signSessionToken({
+        role: 'reseller',
+        username: r.username,
+        displayName: r.displayName,
+        resellerId: r.id,
+        resellerCode: r.resellerCode,
+        brandName: r.brandName,
+      });
+      return res.json({
+        success: true,
+        authenticated: true,
+        session: {
+          token,
+          role: 'reseller',
+          username: r.username,
+          displayName: r.displayName,
+          resellerId: r.id,
+          resellerCode: r.resellerCode,
+          brandName: r.brandName,
+        },
+      });
+    }
+    const token = signSessionToken({
+      role: 'admin',
+      username: payload.username,
+      displayName: payload.displayName,
+    });
+    return res.json({
+      success: true,
+      authenticated: true,
+      session: {
+        token,
+        role: 'admin',
+        username: payload.username,
+        displayName: payload.displayName,
+      },
+    });
+  });
+
+  app.post('/api/auth/change-password', requireResellerOrAdmin, (req, res) => {
+    const auth = (req as any).auth as AuthTokenPayload;
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    if (!newPassword || newPassword.length < 4) {
+      return res.status(400).json({ success: false, message: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.' });
+    }
+    if (auth.role === 'admin') {
+      if ((process.env.ADMIN_PASSWORD || '').trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'رمز مدیر از طریق متغیر محیطی ADMIN_PASSWORD تنظیم شده است.',
+        });
+      }
+      const settings = bridgeStore.getSettings();
+      const validCurrent = settings.adminPasswordHash
+        ? verifyPasswordHash(currentPassword, settings.adminPasswordHash)
+        : settings.adminPassword
+        ? safeTimingEqual(currentPassword, settings.adminPassword)
+        : false;
+      if (!validCurrent) {
+        return res.status(400).json({ success: false, message: 'رمز عبور فعلی اشتباه است.' });
+      }
+      bridgeStore.updateSettings({ adminPasswordHash: hashPassword(newPassword), adminPassword: '' });
+      return res.json({ success: true, message: 'رمز عبور مدیر با موفقیت تغییر یافت.' });
+    } else if (auth.resellerId) {
+      const reseller = bridgeStore.findResellerById(auth.resellerId);
+      if (!reseller || !verifyPasswordHash(currentPassword, reseller.passwordHash)) {
+        return res.status(400).json({ success: false, message: 'رمز عبور فعلی اشتباه است.' });
+      }
+      bridgeStore.updateReseller(reseller.id, { passwordHash: hashPassword(newPassword) });
+      return res.json({ success: true, message: 'رمز عبور نمایندگی با موفقیت تغییر یافت.' });
+    }
+    return res.status(400).json({ success: false, message: 'خطا در تغییر رمز عبور.' });
+  });
+
+  // Enforce Admin Auth on all /api/sanaei/* management routes
+  app.use('/api/sanaei', requireAdmin);
+
   // Connect & fetch inbounds from Sanaei / 3x-ui panel (Supports 3X-UI v3.x CSRF + Bearer Token + 3x-ui v2.x)
   app.post('/api/sanaei/connect', async (req, res) => {
     try {
@@ -893,13 +1229,19 @@ async function startServer() {
         fetchOnlineClients(session, conn.allowInsecure ?? true),
       ]);
 
-      // Automatically save the connected Sanaei panel credentials to Bridge Store for API provisioning
+      // Automatically save the connected Sanaei panel credentials & cached inbounds to Bridge Store for API & Reseller provisioning
       if (conn.panelUrl && conn.panelUrl.trim()) {
         bridgeStore.updateSettings({
           sanaeiPanelUrl: conn.panelUrl.trim(),
           sanaeiWebBasePath: (conn.webBasePath || '/').trim(),
-          ...(conn.username ? { sanaeiUsername: conn.username.trim() } : {}),
-          ...(conn.password ? { sanaeiPassword: conn.password } : {}),
+          sanaeiUsername: conn.username ? conn.username.trim() : '',
+          sanaeiPassword: conn.password || '',
+          sanaeiApiToken: conn.apiToken ? conn.apiToken.trim() : '',
+          sanaeiTwoFactorCode: conn.twoFactorCode ? conn.twoFactorCode.trim() : '',
+          sanaeiSessionCookie: session.cookie || (conn.sessionCookie ? conn.sessionCookie.trim() : ''),
+          sanaeiCachedInbounds: Array.isArray(inbounds) ? inbounds : [],
+          sanaeiLastError: '',
+          sanaeiLastSyncAt: Date.now(),
           allowInsecure: conn.allowInsecure ?? true,
         });
       }
@@ -1092,134 +1434,103 @@ async function startServer() {
     buildClientConfigUri,
   });
 
-  // CORS Middleware for Mobile App & Auth API requests
-  app.use(['/api/bridge', '/api/auth', '/api/reseller'], (req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Reseller-Code, X-Auth-Token');
-    if (req.method === 'OPTIONS') {
-      return res.sendStatus(204);
+  // CORS Middleware for Mobile App API requests (never apply wildcard CORS to admin routes)
+  app.use('/api/bridge', (req, res, next) => {
+    const isAdminEndpoint =
+      req.path.startsWith('/admin') && !req.path.startsWith('/admin/verify');
+    if (!isAdminEndpoint) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Reseller-Code');
+      if (req.method === 'OPTIONS') {
+        return res.sendStatus(204);
+      }
     }
     next();
   });
 
-  // ==========================================
-  // ROLE-BASED AUTHENTICATION ENDPOINTS
-  // ==========================================
-  app.post('/api/auth/login', (req, res) => {
-    const { username, password } = req.body || {};
-    const cleanUser = String(username || '').trim();
-    const cleanPass = String(password || '');
-
-    if (!cleanUser || !cleanPass) {
-      return res.status(400).json({
-        success: false,
-        message: 'نام کاربری و رمز عبور الزامی است.',
-      });
+  // Protect all /api/bridge/admin/* routes (except mobile app /admin/verify and SSE /admin/build-logs which verifies admin/reseller)
+  app.use('/api/bridge/admin', (req, res, next) => {
+    if (req.path === '/verify') {
+      return next();
     }
-
-    const settings = bridgeStore.getSettings();
-    const adminUsername = (settings.adminUsername || 'admin').trim();
-    const adminPassword = settings.adminPassword || 'admin';
-
-    if (
-      cleanUser.toLowerCase() === adminUsername.toLowerCase() &&
-      (cleanPass === adminPassword || cleanPass === 'admin123')
-    ) {
-      const userPayload: AuthSessionUser = {
-        role: 'admin',
-        id: 'admin',
-        username: adminUsername,
-        name: 'مدیر کل سیستم',
-      };
-      const token = signAuthToken(userPayload);
-      return res.json({
-        success: true,
-        token,
-        user: userPayload,
-      });
+    if (req.path === '/build-logs') {
+      return requireResellerOrAdmin(req, res, next);
     }
-
-    const reseller = bridgeStore.findResellerByUsername(cleanUser);
-    if (!reseller || reseller.password !== cleanPass) {
-      return res.status(401).json({
-        success: false,
-        message: 'نام کاربری یا رمز عبور اشتباه است.',
-      });
-    }
-
-    if (!reseller.isActive) {
-      return res.status(403).json({
-        success: false,
-        message: 'حساب کاربری نماینده غیرفعال شده است. لطفاً با مدیر کل تماس بگیرید.',
-      });
-    }
-
-    const resellerUser: AuthSessionUser = {
-      role: 'reseller',
-      id: reseller.id,
-      username: reseller.username,
-      name: reseller.name,
-    };
-    const token = signAuthToken(resellerUser);
-    return res.json({
-      success: true,
-      token,
-      user: resellerUser,
-    });
+    return requireAdmin(req, res, next);
   });
 
-  app.get('/api/auth/branding', (_req, res) => {
-    const settings = bridgeStore.getSettings();
-    res.json({
-      success: true,
-      brandName: settings.brandName?.trim() || 'پنل چشمک',
-      appBrandName: settings.appBrandName?.trim() || settings.brandName?.trim() || 'چشمک VPN',
-    });
-  });
-
-  app.get('/api/auth/me', (req, res) => {
-    const session = extractAuthSession(req);
-    if (!session) {
-      return res.status(401).json({ success: false, message: 'نشست کاربری معتبر نیست.' });
-    }
-    if (session.role === 'reseller') {
-      const reseller = bridgeStore.getResellerById(session.id);
-      if (!reseller) {
-        return res.status(401).json({ success: false, message: 'حساب نماینده یافت نشد.' });
-      }
-      if (!reseller.isActive) {
-        return res.status(403).json({ success: false, message: 'حساب نماینده غیرفعال شده است.' });
-      }
-      return res.json({
-        success: true,
-        user: {
-          role: 'reseller',
-          id: reseller.id,
-          username: reseller.username,
-          name: reseller.name,
-        },
-      });
-    }
-    return res.json({
-      success: true,
-      user: {
-        role: session.role,
-        id: session.id,
-        username: session.username,
-        name: session.name,
-      },
-    });
-  });
+  // Helper: Resolve optional reseller code from body, query, or header
+  function resolveResellerFromRequest(req: express.Request) {
+    const raw =
+      req.body?.resellerCode ||
+      req.body?.reseller_code ||
+      req.query?.resellerCode ||
+      req.query?.reseller_code ||
+      req.headers['x-reseller-code'] ||
+      '';
+    const clean = String(raw).trim().toUpperCase();
+    if (!clean) return undefined;
+    return bridgeStore.findResellerByCode(clean);
+  }
 
   // ==========================================
   // MOBILE APP BRIDGE API ENDPOINTS
   // ==========================================
 
-  // 1. Get available plans (e.g. 1 Month 10GB, 30GB, 60GB, Free Trial)
-  app.get('/api/bridge/plans', (_req, res) => {
+  // 0. App Branding & Reseller Context Check (Called on app startup)
+  app.get('/api/bridge/app-config', (req, res) => {
+    const reseller = resolveResellerFromRequest(req);
+    if (reseller) {
+      const pub = bridgeStore.toPublicReseller(reseller);
+      const plans = bridgeStore.getResellerPlans(reseller.id);
+      return res.json({
+        success: true,
+        isResellerApp: true,
+        resellerCode: reseller.resellerCode,
+        brandName: reseller.brandName,
+        resellerActive: reseller.status === 'active',
+        quotaRemainingGB: pub.quotaRemainingGB,
+        plans,
+      });
+    }
+    return res.json({
+      success: true,
+      isResellerApp: false,
+      resellerCode: '',
+      brandName: 'چشمک VPN',
+      resellerActive: true,
+      quotaRemainingGB: null,
+      plans: bridgeStore.getPlans(),
+    });
+  });
+
+  // 1. Get available plans (Scoped to Reseller if resellerCode or reseller user email is provided)
+  app.get('/api/bridge/plans', (req, res) => {
+    let reseller = resolveResellerFromRequest(req);
+    if (!reseller && (req.query.email || req.query.userId || req.query.identifier)) {
+      const u = bridgeStore.findUserByIdOrEmail(
+        String(req.query.email || req.query.userId || req.query.identifier)
+      );
+      if (u?.resellerId) {
+        reseller = bridgeStore.findResellerById(u.resellerId);
+      }
+    }
+    if (reseller) {
+      const pub = bridgeStore.toPublicReseller(reseller);
+      const plans = bridgeStore.getResellerPlans(reseller.id);
+      return res.json({
+        success: true,
+        isResellerApp: true,
+        resellerCode: reseller.resellerCode,
+        brandName: reseller.brandName,
+        resellerQuotaRemainingGB: pub.quotaRemainingGB,
+        plans,
+      });
+    }
     res.json({
       success: true,
+      isResellerApp: false,
       plans: bridgeStore.getPlans(),
     });
   });
@@ -1235,16 +1546,7 @@ async function startServer() {
         });
       }
 
-      const resellerCtx = resolveResellerFromRequest(req);
-      if (resellerCtx.errorStatus) {
-        return res.status(resellerCtx.errorStatus).json({
-          success: false,
-          code: resellerCtx.errorCode,
-          message: resellerCtx.errorMessage,
-        });
-      }
-      const reseller = resellerCtx.reseller;
-
+      const reseller = resolveResellerFromRequest(req);
       const cleanEmail = String(email).trim().toLowerCase();
       let user = bridgeStore.findUserByIdOrEmail(cleanEmail);
       let isNewUser = false;
@@ -1255,87 +1557,81 @@ async function startServer() {
           name: name || cleanEmail.split('@')[0],
           deviceId: deviceId || '',
           resellerId: reseller?.id,
-          resellerCode: reseller?.connectionCode,
+          resellerCode: reseller?.resellerCode,
         });
         isNewUser = true;
       } else {
-        if (reseller && !user.resellerId) {
+        if (!user.resellerId && reseller) {
           user.resellerId = reseller.id;
-          user.resellerCode = reseller.connectionCode;
+          user.resellerCode = reseller.resellerCode;
           bridgeStore.updateUser(user);
         }
         // Sync existing user's subscription & remaining traffic with Sanaei
         user = await syncUserSubscriptionWithSanaei(user);
       }
 
+      const userReseller = user.resellerId ? bridgeStore.findResellerById(user.resellerId) : reseller;
+
       // If client requested automatic subscription upon registration (only when no active sub exists)
       if (autoSubscribePlanId && (!user.subscription || user.subscription.status !== 'active')) {
-        const plan = bridgeStore.getPlanById(autoSubscribePlanId);
+        const availablePlans = userReseller ? bridgeStore.getResellerPlans(userReseller.id) : bridgeStore.getPlans();
+        const plan = availablePlans.find((p) => p.id === autoSubscribePlanId) || bridgeStore.getPlanById(autoSubscribePlanId);
         if (plan) {
-          const trafficBytes = plan.trafficGB * 1024 * 1024 * 1024;
-          const expiryTimeMs = Date.now() + plan.periodDays * 24 * 60 * 60 * 1000;
-
-          if (reseller) {
-            const remainingQuota = Math.max(0, (reseller.totalQuotaBytes || 0) - (reseller.usedQuotaBytes || 0));
-            if (remainingQuota <= 0 || trafficBytes > remainingQuota) {
-              return res.status(402).json({
-                success: false,
-                code: 'RESELLER_QUOTA_EXCEEDED',
-                message: 'سهمیه حجم نماینده به پایان رسیده است. امکان فعال‌سازی اشتراک جدید وجود ندارد.',
-              });
-            }
-            if (!reseller.allowedInboundIds || reseller.allowedInboundIds.length === 0) {
-              return res.status(403).json({
-                success: false,
-                code: 'RESELLER_NO_INBOUNDS',
-                message: 'هیچ این‌باند مجازی برای این نماینده تعریف نشده است.',
-              });
+          let quotaOk = true;
+          if (userReseller) {
+            const pubReseller = bridgeStore.toPublicReseller(userReseller);
+            if (userReseller.status !== 'active' || pubReseller.quotaRemainingGB < plan.trafficGB) {
+              quotaOk = false;
             }
           }
+          if (quotaOk) {
+            const trafficBytes = plan.trafficGB * 1024 * 1024 * 1024;
+            const expiryTimeMs = Date.now() + plan.periodDays * 24 * 60 * 60 * 1000;
 
-          const provisionResult = await provisionClientOnSanaei({
-            email: user.email,
-            trafficBytes,
-            expiryTimeMs,
-            inboundId: inboundId || plan.inboundId,
-            allowedInboundIds: reseller ? reseller.allowedInboundIds : undefined,
-          });
+            const provisionResult = await provisionClientOnSanaei({
+              email: user.email,
+              trafficBytes,
+              expiryTimeMs,
+              inboundId: inboundId || plan.inboundId,
+              allowedInboundIds: userReseller?.allowedInboundIds,
+            });
 
-          if (reseller) {
-            bridgeStore.deductResellerQuota(reseller.id, trafficBytes);
+            if (userReseller) {
+              bridgeStore.consumeResellerQuota(userReseller.id, plan.trafficGB, user.email, plan.name);
+            }
+
+            user.subscription = {
+              status: 'active',
+              planId: plan.id,
+              planName: plan.name,
+              trafficTotalGB: plan.trafficGB,
+              trafficTotalBytes: trafficBytes,
+              trafficUsedBytes: 0,
+              trafficUsedGB: 0,
+              trafficRemainingBytes: trafficBytes,
+              trafficRemainingGB: plan.trafficGB,
+              trafficUsedPercent: 0,
+              expiryTime: expiryTimeMs,
+              remainingDays: plan.periodDays,
+              isExpired: false,
+              expiredReason: 'none',
+              lastSyncedAt: Date.now(),
+              clientEmail: provisionResult.client.email,
+              clientUuid: provisionResult.client.id,
+              inboundId: provisionResult.inbound.id,
+              inboundRemark: provisionResult.inbound.remark,
+              inboundProtocol: provisionResult.inbound.protocol,
+              inboundPort: provisionResult.inbound.port,
+              configUri: provisionResult.configUri,
+              subUrl: provisionResult.subUrl,
+              subscribedAt: Date.now(),
+            };
+
+            if (plan.priceTokens > 0 && user.tokens >= plan.priceTokens) {
+              user.tokens -= plan.priceTokens;
+            }
+            bridgeStore.updateUser(user);
           }
-
-          user.subscription = {
-            status: 'active',
-            planId: plan.id,
-            planName: plan.name,
-            trafficTotalGB: plan.trafficGB,
-            trafficTotalBytes: trafficBytes,
-            trafficUsedBytes: 0,
-            trafficUsedGB: 0,
-            trafficRemainingBytes: trafficBytes,
-            trafficRemainingGB: plan.trafficGB,
-            trafficUsedPercent: 0,
-            expiryTime: expiryTimeMs,
-            remainingDays: plan.periodDays,
-            isExpired: false,
-            expiredReason: 'none',
-            lastSyncedAt: Date.now(),
-            clientEmail: provisionResult.client.email,
-            clientUuid: provisionResult.client.id,
-            inboundId: provisionResult.inbound.id,
-            inboundRemark: provisionResult.inbound.remark,
-            inboundProtocol: provisionResult.inbound.protocol,
-            inboundPort: provisionResult.inbound.port,
-            configUri: provisionResult.configUri,
-            subUrl: provisionResult.subUrl,
-            subscribedAt: Date.now(),
-          };
-
-          if (plan.priceTokens > 0 && user.tokens >= plan.priceTokens) {
-            user.tokens -= plan.priceTokens;
-          }
-          bridgeStore.updateUser(user);
         }
       }
 
@@ -1348,7 +1644,9 @@ async function startServer() {
         subscription: user.subscription,
         configUri: isSubActive ? user.subscription?.configUri || '' : '',
         hasActiveSubscription: isSubActive,
-        availablePlans: bridgeStore.getPlans(),
+        availablePlans: userReseller ? bridgeStore.getResellerPlans(userReseller.id) : bridgeStore.getPlans(),
+        resellerCode: userReseller?.resellerCode || '',
+        brandName: userReseller?.brandName || '',
       });
     } catch (err: any) {
       res.status(500).json({
@@ -1420,50 +1718,29 @@ async function startServer() {
         return res.status(400).json({ success: false, message: 'شناسه کاربر یا ایمیل (email) الزامی است.' });
       }
 
+      const reqReseller = resolveResellerFromRequest(req);
       let user = bridgeStore.findUserByIdOrEmail(targetIdentifier);
-      const resellerCtx = resolveResellerFromRequest(req, user);
-      if (resellerCtx.errorStatus) {
-        return res.status(resellerCtx.errorStatus).json({
-          success: false,
-          code: resellerCtx.errorCode,
-          message: resellerCtx.errorMessage,
-        });
-      }
-      const reseller = resellerCtx.reseller;
-
       if (!user) {
         // Auto-create user if registering directly at purchase
         user = bridgeStore.createUser({
           email: targetIdentifier,
-          resellerId: reseller?.id,
-          resellerCode: reseller?.connectionCode,
+          resellerId: reqReseller?.id,
+          resellerCode: reqReseller?.resellerCode,
         });
-      } else if (reseller && !user.resellerId) {
-        user.resellerId = reseller.id;
-        user.resellerCode = reseller.connectionCode;
+      } else if (!user.resellerId && reqReseller) {
+        user.resellerId = reqReseller.id;
+        user.resellerCode = reqReseller.resellerCode;
         bridgeStore.updateUser(user);
       }
 
-      if (reseller && (!reseller.allowedInboundIds || reseller.allowedInboundIds.length === 0)) {
-        return res.status(403).json({
-          success: false,
-          code: 'RESELLER_NO_INBOUNDS',
-          message: 'هیچ این‌باند مجازی برای این نماینده تعریف نشده است.',
-        });
-      }
+      const activeReseller = user.resellerId
+        ? bridgeStore.findResellerById(user.resellerId)
+        : reqReseller;
 
       // Always sync live traffic & expiry with Sanaei first
       user = await syncUserSubscriptionWithSanaei(user);
       const rawInbound = inboundId ?? serverId ?? inbound_id;
       const reqInbound = rawInbound && Number(rawInbound) > 0 ? Number(rawInbound) : undefined;
-
-      if (reseller && reqInbound && !reseller.allowedInboundIds.includes(reqInbound)) {
-        return res.status(403).json({
-          success: false,
-          code: 'RESELLER_INBOUND_FORBIDDEN',
-          message: `این‌باند #${reqInbound} در لیست این‌باندهای مجاز این نماینده نیست.`,
-        });
-      }
 
       // Only treat as a server-switch (without buying a new plan) if explicitly requested via switchOnly OR no planId was provided
       if (
@@ -1500,7 +1777,7 @@ async function startServer() {
             expiryTimeMs: user.subscription.expiryTime,
             inboundId: reqInbound,
             strictInbound: true,
-            allowedInboundIds: reseller ? reseller.allowedInboundIds : undefined,
+            allowedInboundIds: activeReseller?.allowedInboundIds,
           });
 
           if (prevSub.inboundId && prevSub.clientUuid && prevSub.clientUuid !== switchResult.client.id) {
@@ -1543,7 +1820,8 @@ async function startServer() {
         }
       }
 
-      const plan = bridgeStore.getPlanById(planId);
+      const planPool = activeReseller ? bridgeStore.getResellerPlans(activeReseller.id) : bridgeStore.getPlans();
+      const plan = planPool.find((p) => p.id === planId) || bridgeStore.getPlanById(planId);
       if (!plan) {
         return res.status(404).json({
           success: false,
@@ -1561,39 +1839,41 @@ async function startServer() {
         });
       }
 
-      // Provision brand-new client on real Sanaei Panel
-      const trafficBytes = plan.trafficGB * 1024 * 1024 * 1024;
-      const expiryTimeMs = Date.now() + plan.periodDays * 24 * 60 * 60 * 1000;
-
-      if (reseller) {
-        const remainingQuotaBytes = Math.max(0, (reseller.totalQuotaBytes || 0) - (reseller.usedQuotaBytes || 0));
-        if (remainingQuotaBytes <= 0) {
-          return res.status(402).json({
+      // Check Reseller Quota BEFORE provisioning on Sanaei
+      if (activeReseller) {
+        const pubReseller = bridgeStore.toPublicReseller(activeReseller);
+        if (activeReseller.status !== 'active') {
+          return res.status(403).json({
             success: false,
-            code: 'RESELLER_QUOTA_EXCEEDED',
-            message: 'سهمیه حجم نماینده به پایان رسیده است (۰ گیگابایت باقی‌مانده). تا زمان خرید یا افزایش حجم، امکان ساخت اشتراک جدید وجود ندارد.',
+            code: 'RESELLER_SUSPENDED',
+            message: 'حساب این نمایندگی مسدود یا غیرفعال شده است.',
           });
         }
-        if (trafficBytes > remainingQuotaBytes) {
-          const remGB = Math.round((remainingQuotaBytes / (1024 * 1024 * 1024)) * 100) / 100;
-          return res.status(402).json({
+        if (pubReseller.quotaRemainingGB < plan.trafficGB) {
+          return res.status(400).json({
             success: false,
-            code: 'RESELLER_QUOTA_INSUFFICIENT',
-            message: `حجم باقی‌مانده نماینده (${remGB} گیگابایت) برای این پلن (${plan.trafficGB} گیگابایت) کافی نیست. لطفاً سهمیه نماینده را شارژ کنید.`,
+            code: 'RESELLER_QUOTA_EXCEEDED',
+            remainingGB: pubReseller.quotaRemainingGB,
+            message: `موجودی حجم این نمایندگی کافی نیست (حجم باقی‌مانده نماینده: ${pubReseller.quotaRemainingGB} GB). لطفاً نماینده از داخل پنل خود اقدام به خرید حجم نماید.`,
           });
         }
       }
+
+      // Provision brand-new client on real Sanaei Panel (using Main Owner's Inbounds)
+      const trafficBytes = plan.trafficGB * 1024 * 1024 * 1024;
+      const expiryTimeMs = Date.now() + plan.periodDays * 24 * 60 * 60 * 1000;
 
       const provisionResult = await provisionClientOnSanaei({
         email: user.email,
         trafficBytes,
         expiryTimeMs,
         inboundId: reqInbound || plan.inboundId,
-        allowedInboundIds: reseller ? reseller.allowedInboundIds : undefined,
+        allowedInboundIds: activeReseller?.allowedInboundIds,
       });
 
-      if (reseller) {
-        bridgeStore.deductResellerQuota(reseller.id, trafficBytes);
+      // Deduct from Reseller Quota AFTER successful Sanaei provisioning
+      if (activeReseller) {
+        bridgeStore.consumeResellerQuota(activeReseller.id, plan.trafficGB, user.email, plan.name);
       }
 
       // Clean up old/expired client on Sanaei so old config stops working cleanly
@@ -1686,23 +1966,6 @@ async function startServer() {
         return res.status(404).json({ success: false, message: 'کاربر یافت نشد.' });
       }
 
-      const resellerCtx = resolveResellerFromRequest(req, user);
-      if (resellerCtx.errorStatus) {
-        return res.status(resellerCtx.errorStatus).json({
-          success: false,
-          code: resellerCtx.errorCode,
-          message: resellerCtx.errorMessage,
-        });
-      }
-      const reseller = resellerCtx.reseller;
-      if (reseller && !reseller.allowedInboundIds.includes(reqInbound)) {
-        return res.status(403).json({
-          success: false,
-          code: 'RESELLER_INBOUND_FORBIDDEN',
-          message: `این‌باند #${reqInbound} در لیست این‌باندهای مجاز این نماینده نیست.`,
-        });
-      }
-
       user = await syncUserSubscriptionWithSanaei(user);
 
       if (!user.subscription || user.subscription.status !== 'active') {
@@ -1740,13 +2003,14 @@ async function startServer() {
         user.subscription.trafficRemainingBytes || user.subscription.trafficTotalBytes
       );
 
+      const activeReseller = user.resellerId ? bridgeStore.findResellerById(user.resellerId) : undefined;
       const switchResult = await provisionClientOnSanaei({
         email: user.email,
         trafficBytes: remainingTrafficBytes,
         expiryTimeMs: user.subscription.expiryTime,
         inboundId: reqInbound,
         strictInbound: true,
-        allowedInboundIds: reseller ? reseller.allowedInboundIds : undefined,
+        allowedInboundIds: activeReseller?.allowedInboundIds,
       });
 
       if (prevInboundId && prevClientUuid && prevClientUuid !== switchResult.client.id) {
@@ -1872,23 +2136,17 @@ async function startServer() {
       const inbounds = await getActiveSanaeiInbounds();
       const identifier = (req.query.identifier || req.query.email || req.query.userId) as string;
       let user = identifier ? bridgeStore.findUserByIdOrEmail(identifier) : undefined;
-      const resellerCtx = resolveResellerFromRequest(req, user);
-      if (resellerCtx.errorStatus) {
-        return res.status(resellerCtx.errorStatus).json({
-          success: false,
-          code: resellerCtx.errorCode,
-          message: resellerCtx.errorMessage,
-          servers: [],
-        });
-      }
-      const reseller = resellerCtx.reseller;
-      const filteredInbounds = reseller
-        ? inbounds.filter((i) => reseller.allowedInboundIds.includes(Number(i.id)))
-        : inbounds;
-      const servers = formatServersList(filteredInbounds);
       if (user) {
         user = await syncUserSubscriptionWithSanaei(user, inbounds);
       }
+      let reseller = resolveResellerFromRequest(req);
+      if (!reseller && user?.resellerId) {
+        reseller = bridgeStore.findResellerById(user.resellerId);
+      }
+      const visibleInbounds = reseller
+        ? filterInboundsForReseller(inbounds, reseller.allowedInboundIds)
+        : inbounds;
+      const servers = formatServersList(visibleInbounds);
       const activeInboundId =
         user?.subscription?.status === 'active' ? user.subscription.inboundId : undefined;
 
@@ -2022,11 +2280,11 @@ async function startServer() {
         users,
         plans,
         walletPackages: bridgeStore.getWalletPackages(),
-        settings: {
+        settings: sanitizePublicSettings({
           ...settings,
           walletPackages: bridgeStore.getWalletPackages(),
           giftCodes: bridgeStore.getGiftCodes(),
-        },
+        }),
         servers: formatServersList(inbounds),
         stats: {
           totalUsers: users.length,
@@ -2066,453 +2324,16 @@ async function startServer() {
     res.json({ success: deleted });
   });
 
-  // ==========================================
-  // ADMIN RESELLER MANAGEMENT ENDPOINTS
-  // ==========================================
-  app.get('/api/bridge/admin/resellers', requireAdminAuth, (_req, res) => {
-    const resellers = bridgeStore.getAllResellers().map((r) => formatResellerSummary(r));
-    const quotaPurchases = bridgeStore.getResellerQuotaPurchases();
-    res.json({
-      success: true,
-      resellers,
-      quotaPurchases,
-    });
-  });
-
-  app.post('/api/bridge/admin/resellers', requireAdminAuth, (req, res) => {
-    try {
-      const { username, password, name, allowedInboundIds, initialQuotaGB } = req.body || {};
-      const parsedInbounds = Array.isArray(allowedInboundIds)
-        ? allowedInboundIds.map(Number).filter((n) => Number.isFinite(n) && n > 0)
-        : String(allowedInboundIds || '')
-            .split(',')
-            .map((s) => Number(s.trim()))
-            .filter((n) => Number.isFinite(n) && n > 0);
-
-      const reseller = bridgeStore.createReseller({
-        username: String(username || ''),
-        password: String(password || ''),
-        name: name ? String(name) : undefined,
-        allowedInboundIds: parsedInbounds,
-        initialQuotaGB: Number(initialQuotaGB) || 0,
-      });
-
-      res.json({
-        success: true,
-        message: `حساب نماینده «${reseller.username}» با موفقیت ایجاد شد.`,
-        reseller: formatResellerSummary(reseller, 0),
-      });
-    } catch (err: any) {
-      res.status(400).json({
-        success: false,
-        message: err?.message || 'خطا در ایجاد حساب نماینده.',
-      });
-    }
-  });
-
-  app.put('/api/bridge/admin/resellers/:id', requireAdminAuth, (req, res) => {
-    try {
-      const { name, password, isActive, allowedInboundIds } = req.body || {};
-      const partial: Partial<BridgeReseller> = {};
-      if (name !== undefined) partial.name = String(name).trim();
-      if (password !== undefined && String(password).trim()) partial.password = String(password);
-      if (typeof isActive === 'boolean') partial.isActive = isActive;
-      if (allowedInboundIds !== undefined) {
-        partial.allowedInboundIds = Array.isArray(allowedInboundIds)
-          ? allowedInboundIds.map(Number).filter((n) => Number.isFinite(n) && n > 0)
-          : String(allowedInboundIds)
-              .split(',')
-              .map((s) => Number(s.trim()))
-              .filter((n) => Number.isFinite(n) && n > 0);
-      }
-
-      const updated = bridgeStore.updateReseller(req.params.id, partial);
-      if (!updated) {
-        return res.status(404).json({ success: false, message: 'نماینده یافت نشد.' });
-      }
-      res.json({
-        success: true,
-        message: 'اطلاعات نماینده با موفقیت بروزرسانی شد.',
-        reseller: formatResellerSummary(updated),
-      });
-    } catch (err: any) {
-      res.status(400).json({
-        success: false,
-        message: err?.message || 'خطا در بروزرسانی نماینده.',
-      });
-    }
-  });
-
-  app.post('/api/bridge/admin/resellers/:id/topup', requireAdminAuth, (req, res) => {
-    try {
-      const { amountGB, note } = req.body || {};
-      const result = bridgeStore.topupResellerQuota(req.params.id, Number(amountGB), note);
-      if (!result) {
-        return res.status(404).json({ success: false, message: 'نماینده یافت نشد.' });
-      }
-      res.json({
-        success: true,
-        message: `${Number(amountGB)} گیگابایت به سهمیه نماینده «${result.reseller.username}» اضافه شد.`,
-        reseller: formatResellerSummary(result.reseller),
-        purchase: result.purchase,
-      });
-    } catch (err: any) {
-      res.status(400).json({
-        success: false,
-        message: err?.message || 'خطا در افزایش حجم نماینده.',
-      });
-    }
-  });
-
-  app.post('/api/bridge/admin/resellers/:id/regenerate-code', requireAdminAuth, (req, res) => {
-    const updated = bridgeStore.regenerateResellerConnectionCode(req.params.id);
-    if (!updated) {
-      return res.status(404).json({ success: false, message: 'نماینده یافت نشد.' });
-    }
-    res.json({
-      success: true,
-      message: 'کد اتصال جدید نماینده صادر شد.',
-      reseller: formatResellerSummary(updated),
-    });
-  });
-
-  app.delete('/api/bridge/admin/resellers/:id', requireAdminAuth, (req, res) => {
-    const deleted = bridgeStore.deleteReseller(req.params.id);
-    if (!deleted) {
-      return res.status(404).json({ success: false, message: 'نماینده یافت نشد.' });
-    }
-    res.json({ success: true, message: 'حساب نماینده حذف شد.' });
-  });
-
-  app.post('/api/bridge/admin/reseller-quota/review', requireAdminAuth, (req, res) => {
-    const { purchaseId, action } = req.body || {};
-    if (!purchaseId || (action !== 'approve' && action !== 'reject')) {
-      return res.status(400).json({ success: false, message: 'شناسه درخواست و عملیات معتبر الزامی است.' });
-    }
-    const result = bridgeStore.reviewResellerQuotaRequest(purchaseId, action);
-    if (!result.success) {
-      return res.status(400).json(result);
-    }
-    res.json({
-      ...result,
-      reseller: result.reseller ? formatResellerSummary(result.reseller) : undefined,
-    });
-  });
-
-  // ==========================================
-  // DEDICATED RESELLER PANEL ENDPOINTS
-  // (No access to Sanaei credentials or other resellers)
-  // ==========================================
-  app.get('/api/reseller/dashboard', requireResellerAuth, async (req, res) => {
-    try {
-      const reseller = (req as any).reseller as BridgeReseller;
-      const allInbounds = await getActiveSanaeiInbounds();
-      const allowedInbounds = allInbounds
-        .filter((i) => reseller.allowedInboundIds.includes(Number(i.id)))
-        .map((i) => ({
-          id: Number(i.id),
-          remark: i.remark,
-          protocol: i.protocol,
-          port: i.port,
-          network: i.network,
-          security: i.security,
-          enable: Boolean(i.enable),
-        }));
-
-      const users = bridgeStore.getUsersByReseller(reseller.id);
-      const purchaseHistory = bridgeStore.getResellerQuotaPurchases(reseller.id);
-      const plans = bridgeStore.getPlans();
-
-      const reqProto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'http';
-      const reqHost = req.get('host') || `127.0.0.1:${process.env.PORT || 3000}`;
-      const serverUrl = `${reqProto}://${reqHost}`;
-
-      res.json({
-        success: true,
-        reseller: formatResellerSummary(reseller, users.length),
-        serverUrl,
-        apiBaseUrl: `${serverUrl}/api/bridge`,
-        allowedInbounds,
-        users,
-        purchaseHistory,
-        plans,
-      });
-    } catch (err: any) {
-      res.status(500).json({
-        success: false,
-        message: err?.message || 'خطا در بارگذاری داشبورد نماینده.',
-      });
-    }
-  });
-
-  app.post('/api/reseller/quota/request', requireResellerAuth, (req, res) => {
-    try {
-      const reseller = (req as any).reseller as BridgeReseller;
-      const { amountGB, note } = req.body || {};
-      const purchase = bridgeStore.createResellerQuotaRequest(reseller.id, Number(amountGB), note);
-      if (!purchase) {
-        return res.status(404).json({ success: false, message: 'حساب نماینده یافت نشد.' });
-      }
-      res.json({
-        success: true,
-        message: `درخواست خرید ${purchase.amountGB} گیگابایت ثبت شد و در انتظار تایید مدیر کل است.`,
-        purchase,
-      });
-    } catch (err: any) {
-      res.status(400).json({
-        success: false,
-        message: err?.message || 'خطا در ثبت درخواست خرید حجم.',
-      });
-    }
-  });
-
-  app.post('/api/reseller/regenerate-code', requireResellerAuth, (req, res) => {
-    const reseller = (req as any).reseller as BridgeReseller;
-    const updated = bridgeStore.regenerateResellerConnectionCode(reseller.id);
-    if (!updated) {
-      return res.status(404).json({ success: false, message: 'حساب نماینده یافت نشد.' });
-    }
-    res.json({
-      success: true,
-      message: 'کد اتصال جدید با موفقیت ایجاد شد.',
-      reseller: formatResellerSummary(updated),
-    });
-  });
-
-  app.get('/api/reseller/export-config', requireResellerAuth, async (req, res) => {
-    const reseller = (req as any).reseller as BridgeReseller;
-    const allInbounds = await getActiveSanaeiInbounds();
-    const allowedInbounds = allInbounds
-      .filter((i) => reseller.allowedInboundIds.includes(Number(i.id)))
-      .map((i) => ({
-        id: Number(i.id),
-        remark: i.remark,
-        protocol: i.protocol,
-        port: i.port,
-        network: i.network,
-        security: i.security,
-        enable: Boolean(i.enable),
-      }));
-
-    const reqProto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'http';
-    const reqHost = req.get('host') || `127.0.0.1:${process.env.PORT || 3000}`;
-    const serverUrl = `${reqProto}://${reqHost}`;
-    const apiBaseUrl = `${serverUrl}/api/bridge`;
-
-    const bundle = {
-      appBrand: reseller.name || reseller.username,
-      resellerId: reseller.id,
-      resellerUsername: reseller.username,
-      resellerConnectionCode: reseller.connectionCode,
-      serverUrl,
-      apiBaseUrl,
-      allowedInboundIds: reseller.allowedInboundIds,
-      allowedInbounds,
-      headers: {
-        'X-Reseller-Code': reseller.connectionCode,
-      },
-      endpoints: {
-        register: `${apiBaseUrl}/register`,
-        login: `${apiBaseUrl}/login`,
-        plans: `${apiBaseUrl}/plans`,
-        servers: `${apiBaseUrl}/servers?resellerCode=${encodeURIComponent(reseller.connectionCode)}`,
-        purchase: `${apiBaseUrl}/purchase`,
-        switchServer: `${apiBaseUrl}/switch-server`,
-        userStatus: `${apiBaseUrl}/user/:identifier`,
-        config: `${apiBaseUrl}/config/:identifier`,
-        subscription: `${apiBaseUrl}/sub/:identifier`,
-      },
-      generatedAt: new Date().toISOString(),
-    };
-
-    res.json({
-      success: true,
-      bundle,
-    });
-  });
-
-  app.post('/api/reseller/clients/create', requireResellerAuth, async (req, res) => {
-    try {
-      const reseller = (req as any).reseller as BridgeReseller;
-      const { email, name, planId, inboundId, customGB, customDays } = req.body || {};
-
-      if (!email || !String(email).trim()) {
-        return res.status(400).json({ success: false, message: 'ایمیل یا شناسه کاربر الزامی است.' });
-      }
-      if (!reseller.allowedInboundIds || reseller.allowedInboundIds.length === 0) {
-        return res.status(403).json({
-          success: false,
-          code: 'RESELLER_NO_INBOUNDS',
-          message: 'هیچ این‌باند مجازی برای شما تعریف نشده است.',
-        });
-      }
-
-      let trafficGB = Number(customGB) || 0;
-      let periodDays = Number(customDays) || 0;
-      let planName = 'اشتراک اختصاصی نماینده';
-      let resolvedPlanId = 'reseller_custom';
-
-      if (planId) {
-        const plan = bridgeStore.getPlanById(planId);
-        if (!plan) {
-          return res.status(404).json({ success: false, message: 'پلن انتخابی یافت نشد.' });
-        }
-        trafficGB = plan.trafficGB;
-        periodDays = plan.periodDays;
-        planName = plan.name;
-        resolvedPlanId = plan.id;
-      }
-
-      if (trafficGB <= 0 || periodDays <= 0) {
-        return res.status(400).json({ success: false, message: 'حجم (GB) و مدت زمان (روز) معتبر الزامی است.' });
-      }
-
-      const trafficBytes = Math.round(trafficGB * 1024 * 1024 * 1024);
-      const remainingQuotaBytes = Math.max(0, (reseller.totalQuotaBytes || 0) - (reseller.usedQuotaBytes || 0));
-
-      if (remainingQuotaBytes <= 0) {
-        return res.status(402).json({
-          success: false,
-          code: 'RESELLER_QUOTA_EXCEEDED',
-          message: 'سهمیه حجم شما به پایان رسیده است (۰ گیگابایت باقی‌مانده). لطفاً ابتدا حجم جدید خریداری کنید.',
-        });
-      }
-
-      if (trafficBytes > remainingQuotaBytes) {
-        const remGB = Math.round((remainingQuotaBytes / (1024 * 1024 * 1024)) * 100) / 100;
-        return res.status(402).json({
-          success: false,
-          code: 'RESELLER_QUOTA_INSUFFICIENT',
-          message: `حجم باقی‌مانده شما (${remGB} گیگابایت) برای ساخت این اشتراک (${trafficGB} گیگابایت) کافی نیست.`,
-        });
-      }
-
-      const reqInbound = inboundId && Number(inboundId) > 0 ? Number(inboundId) : undefined;
-      if (reqInbound && !reseller.allowedInboundIds.includes(reqInbound)) {
-        return res.status(403).json({
-          success: false,
-          code: 'RESELLER_INBOUND_FORBIDDEN',
-          message: `این‌باند #${reqInbound} در لیست این‌باندهای مجاز شما نیست.`,
-        });
-      }
-
-      const cleanEmail = String(email).trim().toLowerCase();
-      let user = bridgeStore.findUserByIdOrEmail(cleanEmail);
-      if (!user) {
-        user = bridgeStore.createUser({
-          email: cleanEmail,
-          name: name ? String(name) : cleanEmail.split('@')[0],
-          initialTokens: 0,
-          resellerId: reseller.id,
-          resellerCode: reseller.connectionCode,
-        });
-      } else if (!user.resellerId) {
-        user.resellerId = reseller.id;
-        user.resellerCode = reseller.connectionCode;
-      }
-
-      const expiryTimeMs = Date.now() + periodDays * 24 * 60 * 60 * 1000;
-      const provisionResult = await provisionClientOnSanaei({
-        email: user.email,
-        trafficBytes,
-        expiryTimeMs,
-        inboundId: reqInbound,
-        strictInbound: Boolean(reqInbound),
-        allowedInboundIds: reseller.allowedInboundIds,
-      });
-
-      const oldSub = user.subscription;
-      if (oldSub && oldSub.inboundId && oldSub.clientUuid && oldSub.clientUuid !== provisionResult.client.id) {
-        deleteClientFromSanaei({ inboundId: oldSub.inboundId, clientUuid: oldSub.clientUuid }).catch(() => {});
-      }
-
-      bridgeStore.deductResellerQuota(reseller.id, trafficBytes);
-
-      user.subscription = {
-        status: 'active',
-        planId: resolvedPlanId,
-        planName,
-        trafficTotalGB: trafficGB,
-        trafficTotalBytes: trafficBytes,
-        trafficUsedBytes: 0,
-        trafficUsedGB: 0,
-        trafficRemainingBytes: trafficBytes,
-        trafficRemainingGB: trafficGB,
-        trafficUsedPercent: 0,
-        expiryTime: expiryTimeMs,
-        remainingDays: periodDays,
-        isExpired: false,
-        expiredReason: 'none',
-        lastSyncedAt: Date.now(),
-        clientEmail: provisionResult.client.email,
-        clientUuid: provisionResult.client.id,
-        inboundId: provisionResult.inbound.id,
-        inboundRemark: provisionResult.inbound.remark,
-        inboundProtocol: provisionResult.inbound.protocol,
-        inboundPort: provisionResult.inbound.port,
-        configUri: provisionResult.configUri,
-        subUrl: provisionResult.subUrl,
-        subscribedAt: Date.now(),
-      };
-      bridgeStore.updateUser(user);
-
-      const updatedReseller = bridgeStore.getResellerById(reseller.id)!;
-      res.json({
-        success: true,
-        message: `اشتراک برای «${user.email}» با موفقیت ساخته شد و ${trafficGB} گیگابایت از سهمیه شما کسر گردید.`,
-        user,
-        configUri: provisionResult.configUri,
-        subUrl: provisionResult.subUrl,
-        reseller: formatResellerSummary(updatedReseller),
-      });
-    } catch (err: any) {
-      res.status(500).json({
-        success: false,
-        message: err?.message || 'خطا در ساخت اشتراک نماینده.',
-      });
-    }
-  });
-
   // 12. Health Check & Ping (Used by Mobile App Admin Settings to test Bridge URL)
-  app.get(['/api/bridge/health', '/api/bridge/ping'], (req, res) => {
-    const settings = bridgeStore.getSettings();
-    const resellerCtx = resolveResellerFromRequest(req);
-    const activeBrandName =
-      resellerCtx.reseller?.name?.trim() ||
-      settings.appBrandName?.trim() ||
-      settings.brandName?.trim() ||
-      'چشمک VPN';
-
+  app.get(['/api/bridge/health', '/api/bridge/ping'], (_req, res) => {
     res.json({
       status: 'ok',
       online: true,
-      server: `${activeBrandName} Panel v4.0`,
-      brandName: activeBrandName,
+      server: 'Cheshmak Panel v4.0',
       version: '4.0.0',
       timestamp: Date.now(),
       sanaeiConnected: true,
-      welcomeTokens: settings.welcomeTokens,
-    });
-  });
-
-  // Reseller: Update own Brand Name
-  app.put('/api/reseller/brand', requireResellerAuth, (req, res) => {
-    const reseller = (req as any).reseller as BridgeReseller;
-    const rawName = String(req.body?.brandName ?? req.body?.name ?? '').trim();
-    if (!rawName) {
-      return res.status(400).json({
-        success: false,
-        message: 'نام برند یا پنل نمی‌تواند خالی باشد.',
-      });
-    }
-    const updated = bridgeStore.updateReseller(reseller.id, { name: rawName });
-    if (!updated) {
-      return res.status(404).json({ success: false, message: 'حساب نماینده یافت نشد.' });
-    }
-    res.json({
-      success: true,
-      message: `نام برند شما به «${rawName}» تغییر یافت و در ساخت APK و خروجی اپ اعمال می‌شود.`,
-      reseller: formatResellerSummary(updated),
+      welcomeTokens: bridgeStore.getSettings().welcomeTokens,
     });
   });
 
@@ -2520,10 +2341,17 @@ async function startServer() {
   app.post('/api/bridge/admin/verify', (req, res) => {
     const { password } = req.body;
     const settings = bridgeStore.getSettings();
-    const isAuthorized =
-      password === (settings.adminPassword || 'admin') ||
-      password === 'admin123' ||
-      password === settings.apiKey;
+    const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+    let isAuthorized = false;
+    if (password && settings.apiKey && safeTimingEqual(String(password), settings.apiKey)) {
+      isAuthorized = true;
+    } else if (password && envPass && safeTimingEqual(String(password), envPass)) {
+      isAuthorized = true;
+    } else if (password && settings.adminPasswordHash && verifyPasswordHash(String(password), settings.adminPasswordHash)) {
+      isAuthorized = true;
+    } else if (password && settings.adminPassword && safeTimingEqual(String(password), settings.adminPassword)) {
+      isAuthorized = true;
+    }
     res.json({
       success: isAuthorized,
       authorized: isAuthorized,
@@ -3141,6 +2969,10 @@ async function startServer() {
       sanaeiWebBasePath,
       sanaeiUsername,
       sanaeiPassword,
+      sanaeiApiToken,
+      sanaeiTwoFactorCode,
+      sanaeiSessionCookie,
+      sanaeiCachedInbounds,
       allowInsecure,
       zibalMerchant,
       zibalEnabled,
@@ -3159,10 +2991,6 @@ async function startServer() {
       plans,
       walletPackages,
       giftCodes,
-      brandName,
-      appBrandName,
-      adminUsername,
-      adminPassword,
     } = req.body;
 
     const finalBotToken = telegramBotToken !== undefined ? telegramBotToken : botToken;
@@ -3171,12 +2999,26 @@ async function startServer() {
     const parsedWelcomeTokens = welcomeTokens !== undefined ? Math.max(0, Number(welcomeTokens)) : undefined;
     const parsedTrialGB = freeTrialTrafficGB !== undefined ? Math.max(0, Number(freeTrialTrafficGB)) : undefined;
     const parsedTrialDays = freeTrialDays !== undefined ? Math.max(1, Number(freeTrialDays)) : undefined;
+    const clearingSanaei = sanaeiPanelUrl !== undefined && String(sanaeiPanelUrl).trim() === '';
 
     const updated = bridgeStore.updateSettings({
       ...(sanaeiPanelUrl !== undefined ? { sanaeiPanelUrl: String(sanaeiPanelUrl).trim() } : {}),
       ...(sanaeiWebBasePath !== undefined ? { sanaeiWebBasePath: String(sanaeiWebBasePath).trim() } : {}),
       ...(sanaeiUsername !== undefined ? { sanaeiUsername: String(sanaeiUsername).trim() } : {}),
       ...(sanaeiPassword !== undefined ? { sanaeiPassword: String(sanaeiPassword) } : {}),
+      ...(sanaeiApiToken !== undefined ? { sanaeiApiToken: String(sanaeiApiToken).trim() } : {}),
+      ...(sanaeiTwoFactorCode !== undefined ? { sanaeiTwoFactorCode: String(sanaeiTwoFactorCode).trim() } : {}),
+      ...(sanaeiSessionCookie !== undefined ? { sanaeiSessionCookie: String(sanaeiSessionCookie).trim() } : {}),
+      ...(Array.isArray(sanaeiCachedInbounds) ? { sanaeiCachedInbounds } : {}),
+      ...(clearingSanaei
+        ? {
+            sanaeiApiToken: '',
+            sanaeiTwoFactorCode: '',
+            sanaeiSessionCookie: '',
+            sanaeiCachedInbounds: [],
+            sanaeiLastError: '',
+          }
+        : {}),
       ...(allowInsecure !== undefined ? { allowInsecure: Boolean(allowInsecure) } : {}),
       ...(zibalMerchant !== undefined ? { zibalMerchant: String(zibalMerchant).trim() } : {}),
       ...(zibalEnabled !== undefined ? { zibalEnabled: Boolean(zibalEnabled) } : {}),
@@ -3190,10 +3032,6 @@ async function startServer() {
       ...(bankName !== undefined ? { bankName: String(bankName).trim() } : {}),
       ...(finalBotToken !== undefined ? { telegramBotToken: String(finalBotToken).trim() } : {}),
       ...(finalAdminChatId !== undefined ? { telegramAdminChatId: String(finalAdminChatId).trim() } : {}),
-      ...(brandName !== undefined && String(brandName).trim() ? { brandName: String(brandName).trim() } : {}),
-      ...(appBrandName !== undefined && String(appBrandName).trim() ? { appBrandName: String(appBrandName).trim() } : {}),
-      ...(adminUsername !== undefined && String(adminUsername).trim() ? { adminUsername: String(adminUsername).trim() } : {}),
-      ...(adminPassword !== undefined && String(adminPassword).trim() ? { adminPassword: String(adminPassword) } : {}),
       ...(Array.isArray(plans) ? { plans } : {}),
       ...(Array.isArray(walletPackages) ? { walletPackages } : {}),
       ...(Array.isArray(giftCodes) ? { giftCodes } : {}),
@@ -3216,7 +3054,7 @@ async function startServer() {
       flushPendingCardOrdersToTelegram().catch(() => {});
     }
 
-    res.json({ success: true, settings: updated });
+    res.json({ success: true, settings: sanitizePublicSettings(updated) });
   });
 
   // 25. Payment Methods Endpoint (Both Zibal and Card to Card)
@@ -3630,7 +3468,7 @@ async function startServer() {
 
         return res.json({
           success: true,
-          settings: bridgeStore.getSettings(),
+          settings: sanitizePublicSettings(bridgeStore.getSettings()),
           message: 'پیام تست ارسال شد و توکن و آیدی تلگرام به صورت دائمی ذخیره گردید!',
         });
       } else {
@@ -3812,7 +3650,7 @@ async function startServer() {
 
   // Multer middleware for streaming large base.apk uploads to disk
   const apkUpload = multer({
-    dest: os.tmpdir(),
+    dest: '/tmp/',
     limits: { fileSize: 200 * 1024 * 1024 },
   });
 
@@ -3970,15 +3808,7 @@ async function startServer() {
           configData = {};
         }
       }
-      const adminSettings = bridgeStore.getSettings();
-      const targetBrandName =
-        (req.body?.appBrandName && String(req.body.appBrandName).trim()) ||
-        (req.body?.brandName && String(req.body.brandName).trim()) ||
-        adminSettings.appBrandName?.trim() ||
-        adminSettings.brandName?.trim() ||
-        'چشمک VPN';
       configData.bridge_server_url = targetServerUrl;
-      configData.app_brand = targetBrandName;
       fs.writeFileSync(configJsonPath, JSON.stringify(configData, null, 2), 'utf-8');
       broadcastApkLog(`[OK] Updated ${configJsonPath} -> ${JSON.stringify(configData)}`);
 
@@ -4027,55 +3857,608 @@ async function startServer() {
     res.download(customApkPath, 'Cheshmak-Custom.apk');
   });
 
-  // ==========================================
-  // RESELLER CUSTOM APK BUILDER ENDPOINTS
-  // ==========================================
-  app.get('/api/reseller/apk-status', requireResellerAuth, (req, res) => {
-    const reseller = (req as any).reseller as BridgeReseller;
-    const safeUser = reseller.username.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const resellerApkName = `Cheshmak-Reseller-${safeUser}.apk`;
-    const resellerApkPath = path.resolve(downloadsDir, resellerApkName);
-
-    const hasBaseApk = fs.existsSync(baseApkPath);
-    const hasCustomApk = fs.existsSync(resellerApkPath);
-    let baseApkSize = 0;
-    let customApkSize = 0;
-    let customApkBuiltAt = 0;
-
-    if (hasBaseApk) baseApkSize = fs.statSync(baseApkPath).size;
-    if (hasCustomApk) {
-      const st = fs.statSync(resellerApkPath);
-      customApkSize = st.size;
-      customApkBuiltAt = st.mtimeMs;
-    }
-
+  // ============================================================================
+  // 33. MAIN ADMIN: RESELLERS MANAGEMENT & QUOTA ORDERS
+  // ============================================================================
+  app.get('/api/bridge/admin/resellers', async (_req, res) => {
+    const resellers = bridgeStore.getAllResellers();
+    const orders = bridgeStore.getAllResellerQuotaOrders();
+    const logs = bridgeStore.getResellerQuotaLogs().slice(0, 100);
+    const settings = bridgeStore.getSettings();
+    const panelDetail = await getActiveSanaeiInboundsDetailed();
     res.json({
       success: true,
-      hasBaseApk,
-      baseApkSize,
-      hasCustomApk,
-      customApkSize,
-      customApkBuiltAt,
-      apkFileName: resellerApkName,
-      staticUrl: `/downloads/${resellerApkName}`,
+      resellers,
+      orders,
+      logs,
+      quotaPackages: bridgeStore.getResellerQuotaPackages(),
+      defaultPricePerGB: settings.resellerDefaultPricePerGB || 2500,
+      availableInbounds: formatServersList(panelDetail.inbounds),
+      mainPanelStatus: {
+        configured: panelDetail.configured,
+        connected: panelDetail.connected,
+        fromCache: panelDetail.fromCache,
+        errorMessage: panelDetail.errorMessage,
+        panelUrl: panelDetail.panelUrl,
+        totalPanelInbounds: panelDetail.inbounds.length,
+        enabledInbounds: panelDetail.inbounds.filter((i: any) => i.enable).length,
+      },
     });
   });
 
-  app.post('/api/reseller/build-apk', requireResellerAuth, async (req, res) => {
+  app.post('/api/bridge/admin/resellers/create', (req, res) => {
+    try {
+      const username = String(req.body?.username || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+      const displayName = String(req.body?.displayName || req.body?.name || username).trim();
+      const brandName = String(req.body?.brandName || displayName || username).trim();
+      const customCode = String(req.body?.resellerCode || '').trim().toUpperCase();
+      const quotaTotalGB = Math.max(0, Number(req.body?.quotaTotalGB) || 0);
+      const pricePerGBTomans =
+        req.body?.pricePerGBTomans !== undefined ? Math.max(0, Number(req.body.pricePerGBTomans) || 0) : undefined;
+      const notes = String(req.body?.notes || '').trim();
+      const allowedInboundIds = Array.isArray(req.body?.allowedInboundIds)
+        ? req.body.allowedInboundIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
+        : [];
+
+      if (!username || username.length < 3 || !/^[a-z0-9._-]+$/i.test(username)) {
+        return res.status(400).json({
+          success: false,
+          message: 'نام کاربری نماینده باید حداقل ۳ کاراکتر انگلیسی (حروف، اعداد، خط تیره یا نقطه) باشد.',
+        });
+      }
+      if (username === ((bridgeStore.getSettings().adminUsername || 'admin').toLowerCase())) {
+        return res.status(400).json({ success: false, message: 'این نام کاربری متعلق به مدیر اصلی است.' });
+      }
+      if (!password || password.length < 4) {
+        return res.status(400).json({ success: false, message: 'رمز عبور نماینده باید حداقل ۴ کاراکتر باشد.' });
+      }
+      if (bridgeStore.findResellerByUsername(username)) {
+        return res.status(409).json({ success: false, message: 'نماینده‌ای با این نام کاربری قبلاً ثبت شده است.' });
+      }
+      if (customCode && !/^[A-Z0-9_-]{3,24}$/.test(customCode)) {
+        return res.status(400).json({
+          success: false,
+          message: 'کد اتصال نمایندگی باید ۳ تا ۲۴ کاراکتر انگلیسی، عدد یا خط تیره باشد.',
+        });
+      }
+      if (customCode && bridgeStore.findResellerByCode(customCode)) {
+        return res.status(409).json({ success: false, message: 'این کد اتصال نمایندگی قبلاً استفاده شده است.' });
+      }
+
+      const created = bridgeStore.createReseller({
+        username,
+        passwordHash: hashPassword(password),
+        displayName,
+        brandName,
+        resellerCode: customCode || undefined,
+        quotaTotalGB,
+        pricePerGBTomans,
+        notes,
+        allowedInboundIds,
+      });
+
+      res.json({
+        success: true,
+        reseller: bridgeStore.toPublicReseller(created),
+        resellers: bridgeStore.getAllResellers(),
+        message: `نماینده «${created.brandName}» با کد اتصال ${created.resellerCode} با موفقیت ایجاد شد.`,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'خطا در ایجاد نماینده' });
+    }
+  });
+
+  app.post('/api/bridge/admin/resellers/update', (req, res) => {
+    const resellerId = String(req.body?.resellerId || req.body?.id || '').trim();
+    const existing = bridgeStore.findResellerById(resellerId);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'نماینده یافت نشد.' });
+    }
+    const patch: any = {};
+    if (req.body.displayName !== undefined) patch.displayName = String(req.body.displayName).trim();
+    if (req.body.brandName !== undefined) patch.brandName = String(req.body.brandName).trim();
+    if (req.body.status === 'active' || req.body.status === 'suspended') patch.status = req.body.status;
+    if (req.body.pricePerGBTomans !== undefined) patch.pricePerGBTomans = Math.max(0, Number(req.body.pricePerGBTomans) || 0);
+    if (req.body.notes !== undefined) patch.notes = String(req.body.notes).trim();
+    if (Array.isArray(req.body.allowedInboundIds)) {
+      patch.allowedInboundIds = Array.from(
+        new Set(req.body.allowedInboundIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0))
+      );
+    }
+    if (req.body.newPassword && String(req.body.newPassword).length >= 4) {
+      patch.passwordHash = hashPassword(String(req.body.newPassword));
+    }
+    const updated = bridgeStore.updateReseller(resellerId, patch);
+    res.json({
+      success: true,
+      reseller: updated ? bridgeStore.toPublicReseller(updated) : undefined,
+      resellers: bridgeStore.getAllResellers(),
+      message: 'اطلاعات نماینده بروزرسانی شد.',
+    });
+  });
+
+  app.post('/api/bridge/admin/resellers/quota', (req, res) => {
+    const resellerId = String(req.body?.resellerId || '').trim();
+    const deltaGB = Number(req.body?.deltaGB);
+    const description = String(req.body?.description || '').trim();
+    if (!resellerId || !Number.isFinite(deltaGB) || deltaGB === 0) {
+      return res.status(400).json({ success: false, message: 'شناسه نماینده و مقدار حجم تغییر (گیگابایت) معتبر الزامی است.' });
+    }
+    const result = bridgeStore.adjustResellerQuota(
+      resellerId,
+      deltaGB,
+      deltaGB > 0 ? 'admin_grant' : 'admin_deduct',
+      description || (deltaGB > 0 ? `افزایش ${deltaGB} GB سهمیه توسط مدیر اصلی` : `کسر ${Math.abs(deltaGB)} GB سهمیه توسط مدیر اصلی`)
+    );
+    res.status(result.success ? 200 : 400).json({
+      ...result,
+      resellers: bridgeStore.getAllResellers(),
+      logs: bridgeStore.getResellerQuotaLogs().slice(0, 100),
+      message: result.success ? 'سهمیه حجم نماینده با موفقیت بروزرسانی شد.' : result.message,
+    });
+  });
+
+  app.delete('/api/bridge/admin/resellers/:id', (req, res) => {
+    const ok = bridgeStore.deleteReseller(req.params.id);
+    res.json({
+      success: ok,
+      resellers: bridgeStore.getAllResellers(),
+      message: ok ? 'نماینده حذف شد.' : 'نماینده یافت نشد.',
+    });
+  });
+
+  app.post('/api/bridge/admin/resellers/quota-order/review', (req, res) => {
+    const { orderId, action, rejectionReason } = req.body;
+    if (!orderId || (action !== 'approve' && action !== 'reject')) {
+      return res.status(400).json({ success: false, message: 'شناسه سفارش و عملیات معتبر الزامی است.' });
+    }
+    const result =
+      action === 'approve'
+        ? bridgeStore.approveResellerQuotaOrder(String(orderId))
+        : bridgeStore.rejectResellerQuotaOrder(String(orderId), rejectionReason);
+    res.status(result.success ? 200 : 400).json({
+      ...result,
+      resellers: bridgeStore.getAllResellers(),
+      orders: bridgeStore.getAllResellerQuotaOrders(),
+      logs: bridgeStore.getResellerQuotaLogs().slice(0, 100),
+    });
+  });
+
+  app.post('/api/bridge/admin/resellers/packages/save', (req, res) => {
+    const { packages, defaultPricePerGB } = req.body;
+    if (!Array.isArray(packages)) {
+      return res.status(400).json({ success: false, message: 'لیست بسته‌ها نامعتبر است.' });
+    }
+    const sanitized = packages
+      .filter((p: any) => p && Number(p.trafficGB) > 0 && Number(p.priceTomans) >= 0)
+      .map((p: any) => ({
+        id: String(p.id || `rpack_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+        title: String(p.title || `بسته ${p.trafficGB} گیگابایت`).trim(),
+        trafficGB: Number(p.trafficGB),
+        priceTomans: Number(p.priceTomans),
+        isPopular: Boolean(p.isPopular),
+      }));
+    bridgeStore.setResellerQuotaPackages(sanitized, defaultPricePerGB !== undefined ? Number(defaultPricePerGB) : undefined);
+    res.json({
+      success: true,
+      quotaPackages: bridgeStore.getResellerQuotaPackages(),
+      defaultPricePerGB: bridgeStore.getSettings().resellerDefaultPricePerGB || 2500,
+      message: 'تعرفه‌ها و بسته‌های حجم نمایندگان ذخیره شد.',
+    });
+  });
+
+  // ============================================================================
+  // 34. DEDICATED RESELLER PORTAL ROUTES (/api/reseller/*)
+  // ============================================================================
+  const resellerBaseApkRoot = path.resolve(apkDir, 'resellers');
+  try {
+    if (!fs.existsSync(resellerBaseApkRoot)) {
+      fs.mkdirSync(resellerBaseApkRoot, { recursive: true });
+    }
+  } catch {}
+
+  function getSafeResellerApkPaths(reseller: { id: string; resellerCode: string }) {
+    const safeId = String(reseller.id).replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!safeId) {
+      throw new Error('شناسه نمایندگی نامعتبر است');
+    }
+    const safeCode = String(reseller.resellerCode).replace(/[^a-zA-Z0-9_-]/g, '') || safeId;
+    const rDir = path.resolve(resellerBaseApkRoot, safeId);
+    if (!rDir.startsWith(resellerBaseApkRoot + path.sep)) {
+      throw new Error('مسیر نامعتبر');
+    }
+    const rBaseApk = path.resolve(rDir, 'base.apk');
+    if (!rBaseApk.startsWith(rDir + path.sep)) {
+      throw new Error('مسیر نامعتبر');
+    }
+    const customFileName = `Cheshmak-Reseller-${safeCode}.apk`;
+    const rCustomApk = path.resolve(downloadsDir, customFileName);
+    if (!rCustomApk.startsWith(downloadsDir + path.sep)) {
+      throw new Error('مسیر خروجی نامعتبر');
+    }
+    return { safeId, safeCode, rDir, rBaseApk, rCustomApk, customFileName };
+  }
+
+  app.use('/api/reseller', requireResellerOrAdmin);
+
+  app.get('/api/reseller/overview', async (req, res) => {
+    try {
+      const auth = (req as any).auth as AuthTokenPayload;
+      const targetResellerId =
+        auth.role === 'reseller' ? auth.resellerId : String(req.query.resellerId || '');
+      const reseller = targetResellerId ? bridgeStore.findResellerById(targetResellerId) : undefined;
+      if (!reseller) {
+        return res.status(404).json({ success: false, message: 'حساب نمایندگی یافت نشد.' });
+      }
+
+      const panelDetail = await getActiveSanaeiInboundsDetailed();
+      const inbounds = panelDetail.inbounds;
+      const resellerInbounds = filterInboundsForReseller(inbounds, reseller.allowedInboundIds);
+      const servers = formatServersList(resellerInbounds);
+      let users = bridgeStore.getResellerUsers(reseller.id);
+      users = await Promise.all(
+        users.map((u) =>
+          u.subscription?.status === 'active' ? syncUserSubscriptionWithSanaei(u, inbounds) : Promise.resolve(u)
+        )
+      );
+
+      const settings = bridgeStore.getSettings();
+      const paths = getSafeResellerApkPaths(reseller);
+      const hasOwnBaseApk = fs.existsSync(paths.rBaseApk);
+      const hasGlobalBaseApk = fs.existsSync(baseApkPath);
+      const hasCustomApk = fs.existsSync(paths.rCustomApk);
+      let customApkSize = 0;
+      let customApkUpdatedAt = 0;
+      let ownBaseApkSize = 0;
+      try {
+        if (hasOwnBaseApk) ownBaseApkSize = fs.statSync(paths.rBaseApk).size;
+        if (hasCustomApk) {
+          const st = fs.statSync(paths.rCustomApk);
+          customApkSize = st.size;
+          customApkUpdatedAt = st.mtimeMs;
+        }
+      } catch {}
+
+      res.json({
+        success: true,
+        reseller: bridgeStore.toPublicReseller(reseller),
+        users,
+        plans: bridgeStore.getResellerPlans(reseller.id),
+        servers,
+        mainPanelStatus: {
+          configured: panelDetail.configured,
+          connected: panelDetail.connected,
+          fromCache: panelDetail.fromCache,
+          errorMessage: panelDetail.errorMessage,
+          totalPanelInbounds: inbounds.length,
+          enabledInbounds: inbounds.filter((i: any) => i.enable).length,
+          allowedFilteredOut:
+            Array.isArray(reseller.allowedInboundIds) &&
+            reseller.allowedInboundIds.length > 0 &&
+            inbounds.some((i: any) => i.enable) &&
+            servers.length === 0,
+        },
+        quotaPackages: bridgeStore.getResellerQuotaPackages(),
+        orders: bridgeStore.getResellerQuotaOrders(reseller.id),
+        logs: bridgeStore.getResellerQuotaLogs(reseller.id).slice(0, 100),
+        paymentInfo: {
+          bankCardNumber: settings.bankCardNumber || '',
+          bankCardOwner: settings.bankCardOwner || '',
+          bankName: settings.bankName || '',
+        },
+        apkStatus: {
+          hasOwnBaseApk,
+          ownBaseApkSize,
+          hasGlobalBaseApk,
+          canBuildApk: hasOwnBaseApk || hasGlobalBaseApk,
+          hasCustomApk,
+          customApkSize,
+          customApkUpdatedAt,
+          downloadUrl: `/api/bridge/reseller/download-apk/${paths.safeCode}`,
+          staticUrl: `/downloads/${paths.customFileName}`,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'خطا در دریافت اطلاعات پنل نمایندگی' });
+    }
+  });
+
+  app.post('/api/reseller/plans/save', (req, res) => {
+    const auth = (req as any).auth as AuthTokenPayload;
+    const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+    if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+    const rawPlans = req.body?.plans;
+    if (!Array.isArray(rawPlans)) {
+      return res.status(400).json({ success: false, message: 'لیست پلن‌ها نامعتبر است.' });
+    }
+    const cleanPlans: BridgePlan[] = rawPlans
+      .filter((p: any) => p && String(p.name || '').trim() && Number(p.trafficGB) > 0 && Number(p.periodDays) > 0)
+      .map((p: any) => ({
+        id: String(p.id || `${reseller.id}_plan_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+        name: String(p.name).trim(),
+        periodDays: Math.max(1, Number(p.periodDays)),
+        trafficGB: Math.max(0.5, Number(p.trafficGB)),
+        priceTokens: Math.max(0, Number(p.priceTokens) || 0),
+        priceTomans: Math.max(0, Number(p.priceTomans) || 0),
+        inboundId: p.inboundId ? Number(p.inboundId) : undefined,
+        isPopular: Boolean(p.isPopular),
+        description: String(p.description || '').trim(),
+      }));
+    const saved = bridgeStore.saveResellerPlans(reseller.id, cleanPlans);
+    res.json({ success: true, plans: saved, message: 'پلن‌های اشتراک اختصاصی شما ذخیره شد.' });
+  });
+
+  app.post('/api/reseller/quota/order', async (req, res) => {
+    try {
+      const auth = (req as any).auth as AuthTokenPayload;
+      if (auth.role !== 'reseller' || !auth.resellerId) {
+        return res.status(403).json({ success: false, message: 'فقط نماینده می‌تواند درخواست خرید حجم ثبت کند.' });
+      }
+      const reseller = bridgeStore.findResellerById(auth.resellerId);
+      if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+      const { packageId, customGB, paymentRef, notes } = req.body;
+      let trafficGB = 0;
+      let amountTomans = 0;
+
+      if (packageId) {
+        const pkg = bridgeStore.getResellerQuotaPackages().find((p) => p.id === packageId);
+        if (pkg) {
+          trafficGB = pkg.trafficGB;
+          amountTomans = pkg.priceTomans;
+        }
+      }
+      if (trafficGB <= 0 && customGB && Number(customGB) > 0) {
+        trafficGB = Math.round(Number(customGB));
+        amountTomans = trafficGB * (reseller.pricePerGBTomans || bridgeStore.getSettings().resellerDefaultPricePerGB || 2500);
+      }
+      if (trafficGB <= 0) {
+        return res.status(400).json({ success: false, message: 'بسته یا مقدار حجم معتبر انتخاب کنید.' });
+      }
+
+      const order = bridgeStore.createResellerQuotaOrder({
+        id: `rord_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        resellerId: reseller.id,
+        resellerUsername: reseller.username,
+        resellerBrandName: reseller.brandName,
+        trafficGB,
+        amountTomans,
+        paymentRef: paymentRef ? String(paymentRef).trim() : '',
+        notes: notes ? String(notes).trim() : '',
+        status: 'pending',
+        createdAt: Date.now(),
+      });
+
+      // Notify main admin via Telegram if configured
+      const settings = bridgeStore.getSettings();
+      if (settings.telegramBotToken && settings.telegramAdminChatId) {
+        const tgMsg =
+          `📦 <b>درخواست جدید خرید حجم نمایندگی</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `🏢 <b>نماینده:</b> ${escapeTgHtml(reseller.brandName)} (<code>${escapeTgHtml(reseller.username)}</code>)\n` +
+          `📊 <b>حجم درخواستی:</b> <b>${trafficGB} گیگابایت</b>\n` +
+          `💰 <b>مبلغ:</b> <b>${amountTomans.toLocaleString('fa-IR')} تومان</b>\n` +
+          `${order.paymentRef ? `🧾 <b>شماره پیگیری:</b> <code>${escapeTgHtml(order.paymentRef)}</code>\n` : ''}` +
+          `${order.notes ? `📝 <b>توضیح:</b> ${escapeTgHtml(order.notes)}\n` : ''}` +
+          `⚠️ جهت تایید به بخش «مدیریت نمایندگان» در پنل اصلی مراجعه کنید.`;
+        fetch(`https://api.telegram.org/bot${settings.telegramBotToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: settings.telegramAdminChatId, text: tgMsg, parse_mode: 'HTML' }),
+        }).catch(() => {});
+      }
+
+      res.json({
+        success: true,
+        order,
+        orders: bridgeStore.getResellerQuotaOrders(reseller.id),
+        message: 'درخواست خرید حجم ثبت شد و پس از تایید مدیر اصلی به سهمیه شما اضافه می‌شود.',
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'خطا در ثبت سفارش خرید حجم' });
+    }
+  });
+
+  app.post('/api/reseller/users/adjust-tokens', (req, res) => {
+    const auth = (req as any).auth as AuthTokenPayload;
+    const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+    const { userId, tokens } = req.body;
+    const user = bridgeStore.findUserByIdOrEmail(String(userId || ''));
+    if (!user || (auth.role === 'reseller' && user.resellerId !== resellerId)) {
+      return res.status(404).json({ success: false, message: 'کاربر متعلق به این نمایندگی یافت نشد.' });
+    }
+    user.tokens = Math.max(0, Number(tokens) || 0);
+    bridgeStore.updateUser(user);
+    res.json({ success: true, user, message: 'موجودی توکن کاربر بروزرسانی شد.' });
+  });
+
+  app.post('/api/reseller/users/provision', async (req, res) => {
+    try {
+      const auth = (req as any).auth as AuthTokenPayload;
+      const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+      const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+      if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const trafficGB = Number(req.body?.trafficGB || 0);
+      const periodDays = Math.max(1, Number(req.body?.periodDays || 30));
+      const inboundId = req.body?.inboundId ? Number(req.body.inboundId) : undefined;
+      const planName = String(req.body?.planName || `اشتراک اختصاصی ${trafficGB} گیگابایت`).trim();
+
+      if (!email || trafficGB <= 0) {
+        return res.status(400).json({ success: false, message: 'ایمیل/شناسه کاربر و مقدار حجم معتبر الزامی است.' });
+      }
+
+      const pubReseller = bridgeStore.toPublicReseller(reseller);
+      if (pubReseller.quotaRemainingGB < trafficGB) {
+        return res.status(400).json({
+          success: false,
+          message: `موجودی حجم شما کافی نیست (باقی‌مانده: ${pubReseller.quotaRemainingGB} GB). لطفاً ابتدا حجم خریداری کنید.`,
+        });
+      }
+
+      let user = bridgeStore.findUserByIdOrEmail(email);
+      if (!user) {
+        user = bridgeStore.createUser({
+          email,
+          name: email.split('@')[0],
+          resellerId: reseller.id,
+          resellerCode: reseller.resellerCode,
+        });
+      } else if (user.resellerId && user.resellerId !== reseller.id && auth.role === 'reseller') {
+        return res.status(403).json({ success: false, message: 'این کاربر متعلق به نماینده دیگری است.' });
+      } else if (!user.resellerId) {
+        user.resellerId = reseller.id;
+        user.resellerCode = reseller.resellerCode;
+      }
+
+      const trafficBytes = trafficGB * 1024 * 1024 * 1024;
+      const expiryTimeMs = Date.now() + periodDays * 24 * 60 * 60 * 1000;
+      const provisionResult = await provisionClientOnSanaei({
+        email: user.email,
+        trafficBytes,
+        expiryTimeMs,
+        inboundId,
+        allowedInboundIds: reseller.allowedInboundIds,
+      });
+
+      bridgeStore.consumeResellerQuota(reseller.id, trafficGB, user.email, planName);
+
+      const oldSub = user.subscription;
+      if (oldSub && oldSub.inboundId && oldSub.clientUuid && oldSub.clientUuid !== provisionResult.client.id) {
+        deleteClientFromSanaei({ inboundId: oldSub.inboundId, clientUuid: oldSub.clientUuid }).catch(() => {});
+      }
+
+      user.subscription = {
+        status: 'active',
+        planId: `manual_${Date.now()}`,
+        planName,
+        trafficTotalGB: trafficGB,
+        trafficTotalBytes: trafficBytes,
+        trafficUsedBytes: 0,
+        trafficUsedGB: 0,
+        trafficRemainingBytes: trafficBytes,
+        trafficRemainingGB: trafficGB,
+        trafficUsedPercent: 0,
+        expiryTime: expiryTimeMs,
+        remainingDays: periodDays,
+        isExpired: false,
+        expiredReason: 'none',
+        lastSyncedAt: Date.now(),
+        clientEmail: provisionResult.client.email,
+        clientUuid: provisionResult.client.id,
+        inboundId: provisionResult.inbound.id,
+        inboundRemark: provisionResult.inbound.remark,
+        inboundProtocol: provisionResult.inbound.protocol,
+        inboundPort: provisionResult.inbound.port,
+        configUri: provisionResult.configUri,
+        subUrl: provisionResult.subUrl,
+        subscribedAt: Date.now(),
+      };
+      bridgeStore.updateUser(user);
+
+      res.json({
+        success: true,
+        user,
+        configUri: provisionResult.configUri,
+        reseller: bridgeStore.toPublicReseller(bridgeStore.findResellerById(reseller.id)!),
+        message: `اشتراک ${trafficGB} گیگابایتی برای کاربر «${user.email}» فعال شد و از سهمیه شما کسر گردید.`,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'خطا در ساخت اشتراک کاربر' });
+    }
+  });
+
+  app.delete('/api/reseller/users/:userId', (req, res) => {
+    const auth = (req as any).auth as AuthTokenPayload;
+    const resellerId = auth.role === 'reseller' ? auth.resellerId : undefined;
+    const user = bridgeStore.findUserByIdOrEmail(req.params.userId);
+    if (!user || (resellerId && user.resellerId !== resellerId)) {
+      return res.status(404).json({ success: false, message: 'کاربر یافت نشد.' });
+    }
+    if (user.subscription?.inboundId && user.subscription?.clientUuid) {
+      deleteClientFromSanaei({
+        inboundId: user.subscription.inboundId,
+        clientUuid: user.subscription.clientUuid,
+      }).catch(() => {});
+    }
+    const deleted = bridgeStore.deleteUser(user.id);
+    res.json({ success: deleted, message: deleted ? 'کاربر حذف شد.' : 'خطا در حذف کاربر' });
+  });
+
+  // Reseller uploads their own raw base.apk (stored strictly inside public/apk/resellers/<safeId>/base.apk)
+  app.post('/api/reseller/upload-base-apk', (req, res) => {
+    req.setTimeout(1800000);
+    res.setTimeout(1800000);
+    const auth = (req as any).auth as AuthTokenPayload;
+    const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.query.resellerId || '');
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+    if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+    apkUpload.any()(req, res, (uploadErr: any) => {
+      if (uploadErr) {
+        return res.status(400).json({
+          success: false,
+          message: `خطا در آپلود فایل: ${uploadErr?.message || 'حجم یا فرمت فایل نامعتبر است.'}`,
+        });
+      }
+      const files = (req as any).files as Express.Multer.File[] | undefined;
+      const uploadedFile = (req as any).file || (Array.isArray(files) ? files[0] : undefined);
+      if (!uploadedFile || !uploadedFile.path) {
+        return res.status(400).json({ success: false, message: 'فایل .apk ارسال نشده است.' });
+      }
+      try {
+        const paths = getSafeResellerApkPaths(reseller);
+        if (!fs.existsSync(paths.rDir)) {
+          fs.mkdirSync(paths.rDir, { recursive: true });
+        }
+        try {
+          fs.renameSync(uploadedFile.path, paths.rBaseApk);
+        } catch (moveErr: any) {
+          if (moveErr?.code === 'EXDEV') {
+            fs.copyFileSync(uploadedFile.path, paths.rBaseApk);
+            fs.unlinkSync(uploadedFile.path);
+          } else {
+            throw moveErr;
+          }
+        }
+        bridgeStore.updateReseller(reseller.id, { hasCustomBaseApk: true });
+        const stat = fs.statSync(paths.rBaseApk);
+        res.json({
+          success: true,
+          message: 'فایل اپلیکیشن خام (base.apk) اختصاصی شما با موفقیت ذخیره شد.',
+          size: stat.size,
+        });
+      } catch (err: any) {
+        try {
+          if (fs.existsSync(uploadedFile.path)) fs.unlinkSync(uploadedFile.path);
+        } catch {}
+        res.status(500).json({ success: false, message: err?.message || 'خطا در ذخیره base.apk نماینده' });
+      }
+    });
+  });
+
+  // Reseller builds & signs White-Label APK with server URL + reseller_code injected into assets/config.json
+  app.post('/api/reseller/build-apk', async (req, res) => {
     req.setTimeout(600000);
     res.setTimeout(600000);
 
-    const reseller = (req as any).reseller as BridgeReseller;
-    const safeUser = reseller.username.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const resellerApkName = `Cheshmak-Reseller-${safeUser}.apk`;
-    const resellerApkPath = path.resolve(downloadsDir, resellerApkName);
-    const buildDir = `/tmp/apk_build_${safeUser}`;
-    const unsignedPath = `/tmp/unsigned_${safeUser}.apk`;
-    const alignedPath = `/tmp/aligned_${safeUser}.apk`;
+    const auth = (req as any).auth as AuthTokenPayload;
+    const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+    if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+    const paths = getSafeResellerApkPaths(reseller);
+    const sourceApk = fs.existsSync(paths.rBaseApk) ? paths.rBaseApk : baseApkPath;
+
+    recentApkLogs = [];
+    broadcastApkLog('============================================================');
+    broadcastApkLog(`[RESELLER APK] Building APK for ${reseller.brandName} (${paths.safeCode})`);
 
     try {
       await runSpawnAsync("pkill -9 -f '[j]ava' || true");
-
       try {
         await runSpawnAsync(
           'command -v java && command -v keytool && command -v apktool && command -v zipalign && command -v apksigner'
@@ -4085,16 +4468,15 @@ async function startServer() {
           success: false,
           code: 'BUILD_TOOLS_MISSING',
           message:
-            'ابزارهای ساخت APK (java, apktool, zipalign, apksigner) روی سرور نصب نیستند. مدیر کل باید آن‌ها را روی سرور لینوکس نصب کند.',
+            'ابزارهای ساخت APK روی سرور نصب نیستند. در ترمینال VPS اجرا کنید: apt-get update && apt-get install -y default-jre apktool zipalign apksigner',
         });
       }
 
-      if (!fs.existsSync(baseApkPath)) {
+      if (!fs.existsSync(sourceApk)) {
         return res.status(404).json({
           success: false,
           code: 'BASE_APK_MISSING',
-          message:
-            'فایل پایه base.apk هنوز توسط مدیر کل در سرور آپلود نشده است. لطفاً از مدیر کل بخواهید فایل base.apk را در بخش ساخت APK آپلود کند.',
+          message: 'فایل پایه base.apk یافت نشد. لطفاً فایل اپ خام (.apk) را آپلود کنید یا از مدیر اصلی بخواهید فایل پایه را در سرور قرار دهد.',
         });
       }
 
@@ -4104,7 +4486,7 @@ async function startServer() {
 
       if (!fs.existsSync(keystorePath)) {
         await runSpawnAsync(
-          `keytool -genkeypair -v -keystore "${keystorePath}" -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NovaShield,OU=Mobile,O=Nova,L=Tehran,S=Tehran,C=IR"`
+          `keytool -genkeypair -v -keystore "${keystorePath}" -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Cheshmak,OU=Mobile,O=Cheshmak,L=Tehran,S=Tehran,C=IR"`
         );
       }
 
@@ -4116,15 +4498,20 @@ async function startServer() {
           ? String(req.body.serverUrl).trim().replace(/\/+$/, '')
           : detectedServerUrl;
 
-      await runSpawnAsync(`rm -rf "${buildDir}" "${unsignedPath}" "${alignedPath}"`);
-      await runSpawnAsync(`apktool d -s -r -f "${baseApkPath}" -o "${buildDir}"`);
+      const workDir = `/tmp/apk_build_${paths.safeCode}`;
+      const unsignedPath = `/tmp/unsigned_${paths.safeCode}.apk`;
+      const alignedPath = `/tmp/aligned_${paths.safeCode}.apk`;
 
-      const assetsDir = path.join(buildDir, 'assets');
-      const configJsonPath = path.join(assetsDir, 'config.json');
+      broadcastApkLog('[STEP 1/4] Extracting APK assets...');
+      await runSpawnAsync(`rm -rf "${workDir}" "${unsignedPath}" "${alignedPath}"`);
+      await runSpawnAsync(`apktool d -s -r -f "${sourceApk}" -o "${workDir}"`);
+
+      broadcastApkLog(`[STEP 2/4] Injecting serverUrl + reseller_code (${paths.safeCode}) into assets/config.json...`);
+      const assetsDir = path.resolve(workDir, 'assets');
+      const configJsonPath = path.resolve(assetsDir, 'config.json');
       if (!fs.existsSync(assetsDir)) {
         fs.mkdirSync(assetsDir, { recursive: true });
       }
-
       let configData: Record<string, any> = {};
       if (fs.existsSync(configJsonPath)) {
         try {
@@ -4133,54 +4520,61 @@ async function startServer() {
           configData = {};
         }
       }
-
       configData.bridge_server_url = targetServerUrl;
-      configData.reseller_id = reseller.id;
-      configData.reseller_username = reseller.username;
-      configData.reseller_code = reseller.connectionCode;
-      configData.allowed_inbound_ids = reseller.allowedInboundIds || [];
-      configData.app_brand = reseller.name || reseller.username;
-
+      configData.reseller_code = reseller.resellerCode;
+      configData.brand_name = reseller.brandName;
       fs.writeFileSync(configJsonPath, JSON.stringify(configData, null, 2), 'utf-8');
+      broadcastApkLog(`[OK] Config written: ${JSON.stringify(configData)}`);
 
-      await runSpawnAsync(`apktool b -c "${buildDir}" -o "${unsignedPath}"`);
+      broadcastApkLog('[STEP 3/4] Repackaging APK...');
+      await runSpawnAsync(`apktool b -c "${workDir}" -o "${unsignedPath}"`);
+
+      broadcastApkLog('[STEP 4/4] Aligning & signing APK...');
       await runSpawnAsync(`zipalign -p -f 4 "${unsignedPath}" "${alignedPath}"`);
       await runSpawnAsync(`apksigner sign --ks "${keystorePath}" --ks-pass pass:android "${alignedPath}"`);
-      await runSpawnAsync(`mv -f "${alignedPath}" "${resellerApkPath}"`);
-      await runSpawnAsync(`rm -rf "${buildDir}" "${unsignedPath}" "${alignedPath}"`).catch(() => {});
+      await runSpawnAsync(`mv -f "${alignedPath}" "${paths.rCustomApk}"`);
+      await runSpawnAsync(`rm -rf "${workDir}" "${unsignedPath}" "${alignedPath}"`).catch(() => {});
 
-      const stat = fs.statSync(resellerApkPath);
+      const stat = fs.statSync(paths.rCustomApk);
+      bridgeStore.updateReseller(reseller.id, {
+        customApkBuiltAt: Date.now(),
+        customApkSize: stat.size,
+      });
+
+      broadcastApkLog(`[SUCCESS] Reseller APK ready: ${paths.customFileName} (${(stat.size / (1024 * 1024)).toFixed(2)} MB)`);
       res.json({
         success: true,
-        message: `فایل APK اختصاصی نماینده (${resellerApkName}) با موفقیت ساخته و امضا شد!`,
-        apkFileName: resellerApkName,
-        staticUrl: `/downloads/${resellerApkName}`,
-        downloadUrl: `/api/reseller/download-apk`,
+        message: `اپلیکیشن اختصاصی شما با کد نمایندگی ${reseller.resellerCode} با موفقیت ساخته و امضا شد!`,
+        resellerCode: reseller.resellerCode,
+        serverUrl: targetServerUrl,
+        downloadUrl: `/api/bridge/reseller/download-apk/${paths.safeCode}`,
+        staticUrl: `/downloads/${paths.customFileName}`,
         fileSize: stat.size,
         builtAt: Date.now(),
-        injectedConfig: configData,
       });
     } catch (err: any) {
+      broadcastApkLog(`[FATAL] Reseller build aborted: ${err?.message || 'Unknown error'}`);
       res.status(500).json({
         success: false,
-        message: `خطا در ساخت APK اختصاصی نماینده: ${err?.message || 'خطای ناشناخته'}`,
+        message: `خطا در ساخت APK اختصاصی نماینده: ${err?.message || 'خطای نامشخص'}`,
       });
     }
   });
 
-  app.get('/api/reseller/download-apk', requireResellerAuth, (req, res) => {
-    const reseller = (req as any).reseller as BridgeReseller;
-    const safeUser = reseller.username.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const resellerApkName = `Cheshmak-Reseller-${safeUser}.apk`;
-    const resellerApkPath = path.resolve(downloadsDir, resellerApkName);
-
-    if (!fs.existsSync(resellerApkPath)) {
+  app.get('/api/bridge/reseller/download-apk/:code', (req, res) => {
+    const cleanCode = String(req.params.code || '').trim().toUpperCase();
+    const reseller = bridgeStore.findResellerByCode(cleanCode);
+    if (!reseller) {
+      return res.status(404).json({ success: false, message: 'نمایندگی با این کد یافت نشد.' });
+    }
+    const paths = getSafeResellerApkPaths(reseller);
+    if (!fs.existsSync(paths.rCustomApk)) {
       return res.status(404).json({
         success: false,
-        message: 'فایل APK اختصاصی شما هنوز ساخته نشده است. ابتدا دکمه ساخت APK را بزنید.',
+        message: 'فایل APK اختصاصی این نماینده هنوز ساخته نشده است.',
       });
     }
-    res.download(resellerApkPath, resellerApkName);
+    res.download(paths.rCustomApk, paths.customFileName);
   });
 
   const isProd = process.env.NODE_ENV === 'production';

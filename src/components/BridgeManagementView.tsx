@@ -42,24 +42,62 @@ import {
   BookOpen,
   Download,
   Package,
+  KeyRound,
+  UserPlus,
+  ShoppingBag,
 } from 'lucide-react';
-import { BridgePlan, BridgeServerItem, BridgeUser, BridgeCardTransferOrder } from '../types/bridge';
+import {
+  BridgePlan,
+  BridgeServerItem,
+  BridgeUser,
+  BridgeCardTransferOrder,
+  PublicResellerAccount,
+  ResellerQuotaOrder,
+  ResellerQuotaPackage,
+  ResellerQuotaLog,
+} from '../types/bridge';
 import { formatBytes } from '../utils/sanaeiHelpers';
-import { AdminResellersTab } from './AdminResellersTab';
+import { authFetch, getAuthToken } from '../utils/authFetch';
 
 interface BridgeManagementViewProps {
   onRefreshPanel: () => void;
-  authToken?: string;
-  onBrandChange?: (brandName: string) => void;
 }
 
-export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRefreshPanel, authToken, onBrandChange }) => {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'plans' | 'users' | 'resellers' | 'settings' | 'wallet' | 'docs' | 'vps' | 'apk' | 'simulator'>('dashboard');
+export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRefreshPanel }) => {
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'plans' | 'users' | 'resellers' | 'wallet' | 'docs' | 'vps' | 'apk' | 'simulator'>('dashboard');
   const [users, setUsers] = useState<BridgeUser[]>([]);
   const [plans, setPlans] = useState<BridgePlan[]>([]);
   const [servers, setServers] = useState<BridgeServerItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [copiedSection, setCopiedSection] = useState<string | null>(null);
+
+  // Resellers Management State
+  const [resellers, setResellers] = useState<PublicResellerAccount[]>([]);
+  const [resellerOrders, setResellerOrders] = useState<ResellerQuotaOrder[]>([]);
+  const [resellerLogs, setResellerLogs] = useState<ResellerQuotaLog[]>([]);
+  const [resellerPackages, setResellerPackages] = useState<ResellerQuotaPackage[]>([]);
+  const [resellerDefaultPrice, setResellerDefaultPrice] = useState<string>('2500');
+  const [resellerNotice, setResellerNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isCreatingReseller, setIsCreatingReseller] = useState(false);
+  const [newResUsername, setNewResUsername] = useState('');
+  const [newResPassword, setNewResPassword] = useState('');
+  const [newResDisplayName, setNewResDisplayName] = useState('');
+  const [newResBrandName, setNewResBrandName] = useState('');
+  const [newResQuotaGB, setNewResQuotaGB] = useState('100');
+  const [newResPricePerGB, setNewResPricePerGB] = useState('2500');
+  const [newResCustomCode, setNewResCustomCode] = useState('');
+  const [newResAllowedInboundIds, setNewResAllowedInboundIds] = useState<number[]>([]);
+  const [resellerAvailableInbounds, setResellerAvailableInbounds] = useState<BridgeServerItem[]>([]);
+  const [resellerPanelStatus, setResellerPanelStatus] = useState<{
+    configured: boolean;
+    connected: boolean;
+    fromCache: boolean;
+    errorMessage: string;
+    totalPanelInbounds: number;
+    enabledInbounds: number;
+  } | null>(null);
+  const [quotaAdjustInputs, setQuotaAdjustInputs] = useState<Record<string, string>>({});
+  const [resellerPkgSaveMsg, setResellerPkgSaveMsg] = useState<string | null>(null);
 
   // Wallet & Zibal IPG State
   const [giftCodes, setGiftCodes] = useState<any[]>([]);
@@ -120,12 +158,6 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
   const [welcomeTokensInput, setWelcomeTokensInput] = useState('1000');
   const [freeTrialTrafficGBInput, setFreeTrialTrafficGBInput] = useState('1');
   const [freeTrialDaysInput, setFreeTrialDaysInput] = useState('3');
-  const [brandNameInput, setBrandNameInput] = useState('چشمک VPN');
-  const [appBrandNameInput, setAppBrandNameInput] = useState('چشمک VPN');
-  const [adminUsernameInput, setAdminUsernameInput] = useState('admin');
-  const [adminPasswordInput, setAdminPasswordInput] = useState('');
-  const [isSavingAdminBranding, setIsSavingAdminBranding] = useState(false);
-  const [adminBrandingMsg, setAdminBrandingMsg] = useState<string | null>(null);
   const [onboardingSaveMsg, setOnboardingSaveMsg] = useState<string | null>(null);
   const [isSavingOnboarding, setIsSavingOnboarding] = useState(false);
 
@@ -197,7 +229,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
   const fetchBridgeData = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch('/api/bridge/admin/overview');
+      const res = await authFetch('/api/bridge/admin/overview');
       const data = await res.json();
       if (data && data.success) {
         setUsers(data.users || []);
@@ -214,17 +246,6 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
         }
         if (data.settings?.freeTrialDays !== undefined) {
           setFreeTrialDaysInput(String(data.settings.freeTrialDays));
-        }
-        if (data.settings?.brandName) {
-          setBrandNameInput(String(data.settings.brandName));
-        }
-        if (data.settings?.appBrandName) {
-          setAppBrandNameInput(String(data.settings.appBrandName));
-        } else if (data.settings?.brandName) {
-          setAppBrandNameInput(String(data.settings.brandName));
-        }
-        if (data.settings?.adminUsername) {
-          setAdminUsernameInput(String(data.settings.adminUsername));
         }
         if (data.settings?.zibalMerchant !== undefined) {
           setZibalMerchant(data.settings.zibalMerchant);
@@ -272,7 +293,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
           (srvChatId && !data.settings?.telegramAdminChatId) ||
           (srvCardNum && !data.settings?.bankCardNumber)
         ) {
-          fetch('/api/bridge/admin/settings', {
+          authFetch('/api/bridge/admin/settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -300,7 +321,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
 
   const fetchGiftCodes = async () => {
     try {
-      const res = await fetch('/api/bridge/admin/gift-codes');
+      const res = await authFetch('/api/bridge/admin/gift-codes');
       const data = await safeParseJson(res);
       if (data && data.success) {
         setGiftCodes(data.giftCodes || []);
@@ -312,7 +333,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
 
   const fetchCardOrders = async () => {
     try {
-      const res = await fetch('/api/bridge/admin/card-orders');
+      const res = await authFetch('/api/bridge/admin/card-orders');
       const data = await safeParseJson(res);
       if (data && data.success) {
         setCardOrders(data.orders || []);
@@ -325,7 +346,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
   const handleCreateGiftCode = async () => {
     if (!newGiftCode.trim()) return;
     try {
-      const res = await fetch('/api/bridge/admin/gift-codes', {
+      const res = await authFetch('/api/bridge/admin/gift-codes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -360,7 +381,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     const updatedList = giftCodes.filter((g) => g.code !== code && g.id !== code);
     setGiftCodes(updatedList);
     try {
-      const res = await fetch('/api/bridge/admin/gift-codes/delete', {
+      const res = await authFetch('/api/bridge/admin/gift-codes/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code }),
@@ -370,7 +391,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
         setGiftCodes(data.giftCodes || updatedList);
         setGiftStatusMsg(`کد هدیه «${code}» حذف شد.`);
       } else {
-        await fetch('/api/bridge/admin/settings', {
+        await authFetch('/api/bridge/admin/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ giftCodes: updatedList }),
@@ -445,7 +466,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
       const payload = editingWalletPkg
         ? { packageId: editingWalletPkg.id, packageData: newPkgObj }
         : newPkgObj;
-      const res = await fetch(endpoint, {
+      const res = await authFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -457,7 +478,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
           localStorage.setItem('cheshmak_wallet_packages', JSON.stringify(data.packages));
         } catch {}
       } else {
-        await fetch('/api/bridge/admin/settings', {
+        await authFetch('/api/bridge/admin/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ walletPackages: updatedList }),
@@ -488,7 +509,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     } catch {}
 
     try {
-      const res = await fetch('/api/bridge/admin/wallet/packages/delete', {
+      const res = await authFetch('/api/bridge/admin/wallet/packages/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ packageId: pkgId }),
@@ -500,7 +521,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
           localStorage.setItem('cheshmak_wallet_packages', JSON.stringify(data.packages));
         } catch {}
       } else {
-        await fetch('/api/bridge/admin/settings', {
+        await authFetch('/api/bridge/admin/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ walletPackages: updatedList }),
@@ -540,7 +561,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     try {
       const merchantToSave = merchantOverride !== undefined ? merchantOverride : zibalMerchant.trim();
       const callbackToSave = callbackOverride !== undefined ? callbackOverride : zibalCallbackUrl.trim();
-      const res = await fetch('/api/bridge/admin/settings', {
+      const res = await authFetch('/api/bridge/admin/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -565,15 +586,13 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     setIsSavingOnboarding(true);
     setOnboardingSaveMsg(null);
     try {
-      const res = await fetch('/api/bridge/admin/settings', {
+      const res = await authFetch('/api/bridge/admin/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           welcomeTokens: welcomeTokensInput !== '' && !isNaN(Number(welcomeTokensInput)) ? Math.max(0, Number(welcomeTokensInput)) : 0,
           freeTrialTrafficGB: freeTrialTrafficGBInput !== '' && !isNaN(Number(freeTrialTrafficGBInput)) ? Math.max(0, Number(freeTrialTrafficGBInput)) : 1,
           freeTrialDays: freeTrialDaysInput !== '' && !isNaN(Number(freeTrialDaysInput)) ? Math.max(1, Number(freeTrialDaysInput)) : 3,
-          brandName: brandNameInput.trim() || 'چشمک VPN',
-          appBrandName: appBrandNameInput.trim() || brandNameInput.trim() || 'چشمک VPN',
         }),
       });
       const data = await safeParseJson(res);
@@ -592,47 +611,13 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     }
   };
 
-  const handleSaveAdminPanelSettings = async () => {
-    setIsSavingAdminBranding(true);
-    setAdminBrandingMsg(null);
-    try {
-      const cleanBrand = brandNameInput.trim() || 'چشمک VPN';
-      const cleanAppBrand = appBrandNameInput.trim() || cleanBrand;
-      const cleanUser = adminUsernameInput.trim() || 'admin';
-      const res = await fetch('/api/bridge/admin/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          adminUsername: cleanUser,
-          ...(adminPasswordInput.trim() ? { adminPassword: adminPasswordInput.trim() } : {}),
-          brandName: cleanBrand,
-          appBrandName: cleanAppBrand,
-        }),
-      });
-      const data = await safeParseJson(res);
-      if (data && data.success) {
-        setAdminBrandingMsg('تنظیمات ورود و برند پنل و اپ با موفقیت ذخیره شد ✅');
-        setAdminPasswordInput('');
-        onBrandChange?.(cleanBrand);
-        fetchBridgeData();
-        setTimeout(() => setAdminBrandingMsg(null), 4000);
-      } else {
-        setAdminBrandingMsg(data?.message || 'خطا در ذخیره تنظیمات پنل.');
-      }
-    } catch (err: any) {
-      setAdminBrandingMsg('خطا در ذخیره تنظیمات: ' + err.message);
-    } finally {
-      setIsSavingAdminBranding(false);
-    }
-  };
-
   const handleDeleteUser = async (userId: string, email: string) => {
     if (!window.confirm(`آیا از حذف کاربر «${email}» از بانک کاربران مطمئن هستید؟ کانفیگ ثنایی این کاربر نیز حذف خواهد شد.`)) {
       return;
     }
     setUsers((prev) => prev.filter((u) => u.id !== userId));
     try {
-      const res = await fetch('/api/bridge/admin/user/delete', {
+      const res = await authFetch('/api/bridge/admin/user/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId }),
@@ -714,7 +699,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
       const payload = editingPlan
         ? { planId: editingPlan.id, planData: newPlanObj }
         : newPlanObj;
-      const res = await fetch(endpoint, {
+      const res = await authFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -726,7 +711,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
       } else {
         setPlans(updatedPlans);
         setIsPlanModalOpen(false);
-        await fetch('/api/bridge/admin/settings', {
+        await authFetch('/api/bridge/admin/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ plans: updatedPlans }),
@@ -743,7 +728,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     const updatedPlans = plans.filter((p) => p.id !== planId);
     setPlans(updatedPlans);
     try {
-      const res = await fetch('/api/bridge/admin/plans/delete', {
+      const res = await authFetch('/api/bridge/admin/plans/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ planId }),
@@ -752,7 +737,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
       if (data && data.success) {
         fetchBridgeData();
       } else {
-        await fetch('/api/bridge/admin/settings', {
+        await authFetch('/api/bridge/admin/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ plans: updatedPlans }),
@@ -818,7 +803,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     } catch {}
 
     try {
-      const res = await fetch('/api/bridge/admin/settings', {
+      const res = await authFetch('/api/bridge/admin/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cleanPayload),
@@ -853,7 +838,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
 
     try {
       // Save settings to bridgeStore first so token & chatId never get lost on refresh
-      await fetch('/api/bridge/admin/settings', {
+      await authFetch('/api/bridge/admin/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cleanPayload),
@@ -883,7 +868,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
 
   const handleResendOrderToTelegram = async (orderId: string) => {
     try {
-      const res = await fetch('/api/bridge/admin/card-transfer/resend-telegram', {
+      const res = await authFetch('/api/bridge/admin/card-transfer/resend-telegram', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderId }),
@@ -908,7 +893,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     }
 
     try {
-      const res = await fetch('/api/bridge/admin/card-transfer/review', {
+      const res = await authFetch('/api/bridge/admin/card-transfer/review', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderId, action, rejectionReason }),
@@ -927,7 +912,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
 
   const fetchApkStatus = async () => {
     try {
-      const res = await fetch('/api/bridge/admin/apk-status');
+      const res = await authFetch('/api/bridge/admin/apk-status');
       const data = await safeParseJson(res);
       if (data && data.success) {
         setApkStatus(data);
@@ -950,6 +935,11 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/bridge/admin/upload-base-apk', true);
+    const authToken = getAuthToken();
+    if (authToken) {
+      xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+    }
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) {
@@ -1013,7 +1003,11 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     }
 
     // Open Server-Sent Events (SSE) stream for live apktool/apksigner output
-    const es = new EventSource('/api/bridge/admin/build-logs');
+    const authToken = getAuthToken();
+    const sseUrl = authToken
+      ? `/api/bridge/admin/build-logs?token=${encodeURIComponent(authToken)}`
+      : '/api/bridge/admin/build-logs';
+    const es = new EventSource(sseUrl);
     eventSourceRef.current = es;
 
     es.onmessage = (event) => {
@@ -1060,13 +1054,11 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     }, 600000);
 
     try {
-      const res = await fetch('/api/bridge/admin/build-apk', {
+      const res = await authFetch('/api/bridge/admin/build-apk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           serverUrl: apkServerUrlInput.trim() || baseUrl,
-          brandName: brandNameInput.trim() || 'چشمک VPN',
-          appBrandName: appBrandNameInput.trim() || brandNameInput.trim() || 'چشمک VPN',
         }),
         signal: controller.signal,
       });
@@ -1116,12 +1108,209 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
     }
   }, [apkBuildLogs]);
 
+  const showResellerNotice = (text: string, type: 'success' | 'error' = 'success') => {
+    setResellerNotice({ text, type });
+    setTimeout(() => setResellerNotice((prev) => (prev?.text === text ? null : prev)), 5000);
+  };
+
+  const fetchResellersData = async () => {
+    try {
+      const res = await authFetch('/api/bridge/admin/resellers');
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        setResellers(data.resellers || []);
+        setResellerOrders(data.orders || []);
+        setResellerLogs(data.logs || []);
+        setResellerPackages(data.quotaPackages || []);
+        if (Array.isArray(data.availableInbounds)) {
+          setResellerAvailableInbounds(data.availableInbounds);
+        }
+        if (data.mainPanelStatus) {
+          setResellerPanelStatus(data.mainPanelStatus);
+        }
+        if (data.defaultPricePerGB !== undefined) {
+          setResellerDefaultPrice(String(data.defaultPricePerGB));
+        }
+      }
+    } catch (err) {
+      console.error('Error fetching resellers data:', err);
+    }
+  };
+
+  const handleCreateReseller = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newResUsername.trim() || !newResPassword.trim()) {
+      showResellerNotice('نام کاربری و رمز عبور نماینده الزامی است.', 'error');
+      return;
+    }
+    setIsCreatingReseller(true);
+    try {
+      const res = await authFetch('/api/bridge/admin/resellers/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: newResUsername.trim(),
+          password: newResPassword,
+          displayName: newResDisplayName.trim() || newResUsername.trim(),
+          brandName: newResBrandName.trim() || newResDisplayName.trim() || newResUsername.trim(),
+          quotaTotalGB: Number(newResQuotaGB) || 0,
+          pricePerGBTomans: Number(newResPricePerGB) || Number(resellerDefaultPrice) || 2500,
+          resellerCode: newResCustomCode.trim() || undefined,
+          allowedInboundIds: newResAllowedInboundIds,
+        }),
+      });
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        showResellerNotice(data.message || 'نماینده جدید با موفقیت ایجاد شد.');
+        setNewResUsername('');
+        setNewResPassword('');
+        setNewResDisplayName('');
+        setNewResBrandName('');
+        setNewResQuotaGB('100');
+        setNewResCustomCode('');
+        setNewResAllowedInboundIds([]);
+        await fetchResellersData();
+      } else {
+        showResellerNotice(data?.message || 'خطا در ایجاد حساب نمایندگی', 'error');
+      }
+    } catch (err: any) {
+      showResellerNotice(err?.message || 'خطا در ارتباط با سرور', 'error');
+    } finally {
+      setIsCreatingReseller(false);
+    }
+  };
+
+  const handleAdjustResellerQuota = async (resellerId: string, sign: 1 | -1) => {
+    const rawVal = Number(quotaAdjustInputs[resellerId] || 50);
+    if (!Number.isFinite(rawVal) || rawVal <= 0) {
+      showResellerNotice('لطفاً مقدار حجم معتبر (بزرگ‌تر از صفر) وارد کنید.', 'error');
+      return;
+    }
+    const deltaGB = sign * rawVal;
+    try {
+      const res = await authFetch('/api/bridge/admin/resellers/quota', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resellerId, deltaGB }),
+      });
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        showResellerNotice(data.message || 'سهمیه حجم نماینده بروزرسانی شد.');
+        if (Array.isArray(data.resellers)) setResellers(data.resellers);
+        if (Array.isArray(data.logs)) setResellerLogs(data.logs);
+      } else {
+        showResellerNotice(data?.message || 'خطا در تغییر سهمیه حجم', 'error');
+      }
+    } catch (err: any) {
+      showResellerNotice(err?.message || 'خطا در تغییر سهمیه حجم', 'error');
+    }
+  };
+
+  const handleToggleResellerStatus = async (reseller: PublicResellerAccount) => {
+    const nextStatus = reseller.status === 'active' ? 'suspended' : 'active';
+    try {
+      const res = await authFetch('/api/bridge/admin/resellers/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resellerId: reseller.id, status: nextStatus }),
+      });
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        showResellerNotice(
+          nextStatus === 'active'
+            ? `حساب نمایندگی «${reseller.brandName}» فعال شد.`
+            : `حساب نمایندگی «${reseller.brandName}» مسدود شد.`
+        );
+        if (Array.isArray(data.resellers)) setResellers(data.resellers);
+      }
+    } catch {}
+  };
+
+  const handleResetResellerPassword = async (reseller: PublicResellerAccount) => {
+    const nextPass = window.prompt(`رمز عبور جدید برای نماینده «${reseller.brandName}» (${reseller.username}) را وارد کنید (حداقل ۴ کاراکتر):`);
+    if (!nextPass || nextPass.trim().length < 4) return;
+    try {
+      const res = await authFetch('/api/bridge/admin/resellers/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resellerId: reseller.id, newPassword: nextPass.trim() }),
+      });
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        showResellerNotice(`رمز عبور نماینده «${reseller.username}» با موفقیت تغییر یافت.`);
+      } else {
+        showResellerNotice(data?.message || 'خطا در تغییر رمز عبور نماینده', 'error');
+      }
+    } catch {}
+  };
+
+  const handleDeleteReseller = async (reseller: PublicResellerAccount) => {
+    if (!window.confirm(`آیا از حذف دائمی نمایندگی «${reseller.brandName}» (${reseller.username}) مطمئن هستید؟`)) return;
+    try {
+      const res = await authFetch(`/api/bridge/admin/resellers/${encodeURIComponent(reseller.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        showResellerNotice(`نمایندگی «${reseller.brandName}» حذف شد.`);
+        if (Array.isArray(data.resellers)) setResellers(data.resellers);
+      }
+    } catch {}
+  };
+
+  const handleReviewResellerOrder = async (orderId: string, action: 'approve' | 'reject') => {
+    let rejectionReason = '';
+    if (action === 'reject') {
+      const r = window.prompt('علت رد سفارش حجم را وارد کنید (اختیاری):', 'پرداخت تایید نشد');
+      if (r === null) return;
+      rejectionReason = r;
+    }
+    try {
+      const res = await authFetch('/api/bridge/admin/resellers/quota-order/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId, action, rejectionReason }),
+      });
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        showResellerNotice(data.message || 'سفارش بررسی شد.');
+        if (Array.isArray(data.resellers)) setResellers(data.resellers);
+        if (Array.isArray(data.orders)) setResellerOrders(data.orders);
+        if (Array.isArray(data.logs)) setResellerLogs(data.logs);
+      } else {
+        showResellerNotice(data?.message || 'خطا در بررسی سفارش نماینده', 'error');
+      }
+    } catch (err: any) {
+      showResellerNotice(err?.message || 'خطا در ارتباط با سرور', 'error');
+    }
+  };
+
+  const handleSaveResellerPackages = async () => {
+    try {
+      const res = await authFetch('/api/bridge/admin/resellers/packages/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          packages: resellerPackages,
+          defaultPricePerGB: Number(resellerDefaultPrice) || 2500,
+        }),
+      });
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        setResellerPackages(data.quotaPackages || resellerPackages);
+        setResellerPkgSaveMsg('تعرفه‌ها و بسته‌های عمده ذخیره شد ✅');
+        setTimeout(() => setResellerPkgSaveMsg(null), 3500);
+      }
+    } catch {}
+  };
+
   useEffect(() => {
     fetchBridgeData();
     fetchGiftCodes();
     fetchPaymentPackages();
     fetchCardOrders();
     fetchApkStatus();
+    fetchResellersData();
     return () => {
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
@@ -1359,7 +1548,35 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
        - فوراً کل State اشتراک و حافظه ماندگار (AsyncStorage / localStorage) را با data.subscription و data.configUri و activeInboundId = data.activeInboundId یا data.subscription.inboundId جایگزین (Overwrite) کن!
        - نام و پورت سرور انتخابی روی صفحه اصلی را به این‌باند جدید تغییر بده و حاشیه رنگی انتخاب در لیست سرورها را به data.activeInboundId منتقل کن.
        - اگر VPN در آن لحظه متصل بود، اتصال قبلی را قطع (Disconnect) و بلافاصله با رشته data.configUri جدید دوباره متصل (Reconnect) کن تا ترافیک واقعاً از این‌باند جدید عبور کند.
-    5) اگر data.success === false بود، پیام خطای برگشتی از سرور (data.message) را با Toast/Alert نمایش بده و این‌باند انتخابی را تغییر نده.`;
+    5) اگر data.success === false بود، پیام خطای برگشتی از سرور (data.message) را با Toast/Alert نمایش بده و این‌باند انتخابی را تغییر نده.
+
+============================================================
+۸. پشتیبانی کامل از کد نمایندگی و برند اختصاصی (Reseller White-Label Mode):
+============================================================
+- خواندن خودکار تنظیمات تزریق‌شده از داخل فایل assets/config.json:
+  • هنگام اجرای برنامه، فایل assets/config.json را بخوان (این فایل هنگام خروجی گرفتن از پنل اصلی یا پنل نمایندگی ساخته و در APK تزریق می‌شود).
+  • فیلدهای این فایل:
+    {
+      "bridge_server_url": "${baseUrl}",
+      "reseller_code": "RES-XXXXXX",
+      "brand_name": "نام برند نماینده"
+    }
+  • اگر مقدار bridge_server_url وجود داشت و کاربر آدرس دستی ذخیره نکرده بود، به صورت خودکار آن را به عنوان {BASE_URL} استفاده کن.
+  • اگر reseller_code مقدار داشت، آن را در حافظه و در تمام درخواست‌های API اپلیکیشن نگه دار.
+
+- ارسال کد نمایندگی به سرور پل ثنایی:
+  • در تمام درخواست‌های شبکه (مخصوصاً /api/bridge/app-config، /api/bridge/plans، /api/bridge/register و /api/bridge/purchase):
+    - هدر HTTP زیر را اضافه کن:
+      X-Reseller-Code: {RESELLER_CODE}
+    - و در بدنه JSON درخواست‌های POST (مثل register و purchase) نیز فیلد "resellerCode": RESELLER_CODE را ارسال کن.
+
+- دریافت برندینگ و پلن‌های اختصاصی نماینده هنگام باز شدن اپ:
+  • در ابتدای اجرای برنامه درخواست GET به {BASE_URL}/api/bridge/app-config?resellerCode={RESELLER_CODE} بزن.
+  • سرور در پاسخ brandName و آرایه plans مخصوص همان نماینده را برمی‌گرداند. اگر brandName داشت، عنوان هدر/برندینگ داخل اپ را با نام برند همان نماینده نمایش بده و در صفحه پلن‌ها لیست پلن‌های برگشتی از /api/bridge/plans?resellerCode={RESELLER_CODE} را نمایش بده.
+
+- مدیریت خطای اتمام سهمیه حجم نماینده:
+  • اگر هنگام خرید اشتراک جدید (POST /api/bridge/purchase)، سرور پاسخ 400 با فیلد code === "RESELLER_QUOTA_EXCEEDED" یا "RESELLER_SUSPENDED" برگرداند:
+    - پیام برگشتی سرور (data.message) را با یک دیالوگ واضح به کاربر نمایش بده («موجودی حجم این نمایندگی کافی نیست یا موقتاً غیرفعال است، با پشتیبانی نمایندگی تماس بگیرید») و اشتراک قبلی را تغییر نده.`;
 
 
 
@@ -1432,20 +1649,8 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
                   : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
               }`}
             >
-              <Shield className="w-4 h-4" />
-              <span>نمایندگان (Resellers)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('settings')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'settings'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <Settings2 className="w-4 h-4" />
-              <span>تنظیمات پنل و برند</span>
+              <UserPlus className="w-4 h-4" />
+              <span>نمایندگان ({resellers.length})</span>
             </button>
             <button
               type="button"
@@ -1510,118 +1715,6 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
           </div>
         </div>
       </div>
-
-      {/* TAB: RESELLERS MANAGEMENT */}
-      {activeTab === 'resellers' && (
-        <AdminResellersTab
-          authToken={authToken || ''}
-          availableInbounds={servers.map((s) => ({
-            id: s.inboundId,
-            remark: s.name,
-            protocol: s.protocol,
-            port: s.port,
-            enable: s.isOnline,
-          }))}
-        />
-      )}
-
-      {/* TAB: ADMIN PANEL & BRANDING SETTINGS */}
-      {activeTab === 'settings' && (
-        <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#F1F5FF] dark:border-slate-800 pb-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-                <Shield className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  تنظیمات امنیتی ادمین اصلی و برندینگ پنل / اپ
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  تغییر نام کاربری و رمز عبور مدیر کل، نام برند پنل وب و نام برند اپلیکیشن اصلی (جایگزین چشمک VPN)
-                </p>
-              </div>
-            </div>
-            {adminBrandingMsg && (
-              <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-300 text-xs font-bold">
-                {adminBrandingMsg}
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
-                نام کاربری مدیر کل:
-              </label>
-              <input
-                type="text"
-                value={adminUsernameInput}
-                onChange={(e) => setAdminUsernameInput(e.target.value)}
-                dir="ltr"
-                className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] focus:outline-none"
-                placeholder="admin"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
-                رمز عبور جدید مدیر کل:
-              </label>
-              <input
-                type="password"
-                value={adminPasswordInput}
-                onChange={(e) => setAdminPasswordInput(e.target.value)}
-                dir="ltr"
-                className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] focus:outline-none"
-                placeholder="خالی بگذارید تا تغییر نکند"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
-                نام برند پنل وب (Panel Name):
-              </label>
-              <input
-                type="text"
-                value={brandNameInput}
-                onChange={(e) => setBrandNameInput(e.target.value)}
-                className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] focus:outline-none"
-                placeholder="مثال: پنل آلفا"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
-                نام برند اپلیکیشن اصلی (App Brand):
-              </label>
-              <input
-                type="text"
-                value={appBrandNameInput}
-                onChange={(e) => setAppBrandNameInput(e.target.value)}
-                className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] focus:outline-none"
-                placeholder="مثال: Alpha VPN"
-              />
-            </div>
-          </div>
-
-          <div className="pt-2 flex justify-end">
-            <button
-              type="button"
-              onClick={handleSaveAdminPanelSettings}
-              disabled={isSavingAdminBranding}
-              className="px-6 py-2.5 bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-2 cursor-pointer"
-            >
-              {isSavingAdminBranding ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
-              ) : (
-                <Check className="w-4 h-4" />
-              )}
-              <span>ذخیره نام کاربری، رمز و برند پنل/اپ</span>
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* TAB: DASHBOARD & CIRCULAR DONUT USAGE CHART */}
       {activeTab === 'dashboard' && (() => {
@@ -2009,20 +2102,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="space-y-1.5">
-                <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
-                  نام برند پنل و اپلیکیشن (Brand Name):
-                </label>
-                <input
-                  type="text"
-                  value={brandNameInput}
-                  onChange={(e) => setBrandNameInput(e.target.value)}
-                  className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] focus:outline-none"
-                  placeholder="مثال: چشمک VPN یا Nova VPN"
-                />
-                <p className="text-[10px] text-slate-500">این نام جایگزین «چشمک VPN» در کل اپ اندروید شما می‌شود</p>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
                   توکن هدیه ثبت‌نام (Welcome Tokens):
@@ -4264,6 +4344,627 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB: RESELLERS MANAGEMENT & WHOLESALE QUOTA ORDERS */}
+      {activeTab === 'resellers' && (
+        <div className="space-y-6">
+          {resellerNotice && (
+            <div
+              className={`p-3.5 rounded-xl border flex items-center justify-between text-xs font-medium ${
+                resellerNotice.type === 'error'
+                  ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+                  : 'bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-900 text-[#0061FF] dark:text-blue-300'
+              }`}
+            >
+              <span>{resellerNotice.text}</span>
+              <button
+                type="button"
+                onClick={() => setResellerNotice(null)}
+                className="text-slate-400 hover:text-slate-700 mr-4"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* Main Panel Inbounds Bridge Status Banner */}
+          <div
+            className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              resellerAvailableInbounds.length > 0
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200'
+            }`}
+          >
+            <div className="flex items-start gap-3 text-xs">
+              <Server className="w-5 h-5 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">
+                  {resellerAvailableInbounds.length > 0
+                    ? `این‌باندهای فعال پنل اصلی متصل به نمایندگان: ${resellerAvailableInbounds.length} سرور فعال`
+                    : !resellerPanelStatus?.configured
+                    ? 'هشدار: هنوز پنل ثنایی (3X-UI) در سرور برای نمایندگان ذخیره نشده است'
+                    : resellerPanelStatus.errorMessage
+                    ? `خطا در ارتباط با پنل ثنایی: ${resellerPanelStatus.errorMessage}`
+                    : 'هیچ این‌باند فعالی در پنل ثنایی برای ارائه به نمایندگان یافت نشد'}
+                </div>
+                <div className="text-[11px] opacity-85 mt-0.5">
+                  {resellerAvailableInbounds.length > 0
+                    ? 'تمام نمایندگان (مگر در صورت محدودسازی این‌باند) به صورت خودکار به این سرورها دسترسی دارند.'
+                    : 'برای اتصال، از منوی کناری به بخش «این‌باندها» یا «اتصال جدید» بروید و پنل ثنایی را متصل یا همگام‌سازی کنید.'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onRefreshPanel();
+                fetchResellersData();
+              }}
+              className="px-3.5 py-2 text-xs font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center gap-1.5 shrink-0 self-start sm:self-center cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#0061FF]" />
+              همگام‌سازی این‌باندها
+            </button>
+          </div>
+
+          {/* Reseller Metrics Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-4 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)]">
+              <div className="text-xs text-slate-500 dark:text-slate-400">تعداد کل نمایندگان</div>
+              <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+                {resellers.length}
+              </div>
+              <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1">
+                {resellers.filter((r) => r.status === 'active').length} نماینده فعال
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-4 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)]">
+              <div className="text-xs text-slate-500 dark:text-slate-400">کل حجم واگذارشده به نمایندگان</div>
+              <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1" dir="ltr">
+                {resellers.reduce((acc, r) => acc + (r.quotaTotalGB || 0), 0)} GB
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">مجموع حجم کل تخصیصی</div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-4 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)]">
+              <div className="text-xs text-slate-500 dark:text-slate-400">حجم باقی‌مانده قابل مصرف نمایندگان</div>
+              <div className="text-2xl font-extrabold font-mono tabular-nums text-[#0061FF] dark:text-blue-400 mt-1" dir="ltr">
+                {Number(resellers.reduce((acc, r) => acc + (r.quotaRemainingGB || 0), 0).toFixed(2))} GB
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                مصرف‌شده: {Number(resellers.reduce((acc, r) => acc + (r.quotaUsedGB || 0), 0).toFixed(2))} GB
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-4 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)]">
+              <div className="text-xs text-slate-500 dark:text-slate-400">سفارش‌های حجم در انتظار تایید</div>
+              <div className="text-2xl font-extrabold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-1">
+                {resellerOrders.filter((o) => o.status === 'pending').length}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                مجموع کل درخواست‌ها: {resellerOrders.length}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            {/* Create New Reseller Form */}
+            <div className="xl:col-span-5 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <UserPlus className="w-5 h-5 text-[#0061FF]" />
+                    ساخت نمایندگی جدید و صدور کد اتصال به اپ
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    نماینده با این نام کاربری و رمز عبور وارد پنل نمایندگی می‌شود، حجم می‌خرد و APK اختصاصی با کد خودش می‌سازد.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleCreateReseller} className="space-y-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      نام کاربری ورود (انگلیسی) *
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      required
+                      value={newResUsername}
+                      onChange={(e) => setNewResUsername(e.target.value)}
+                      placeholder="ali_net"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      رمز عبور دلخواه *
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      required
+                      value={newResPassword}
+                      onChange={(e) => setNewResPassword(e.target.value)}
+                      placeholder="Pass1234"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      نام و نام خانوادگی نماینده
+                    </label>
+                    <input
+                      type="text"
+                      value={newResDisplayName}
+                      onChange={(e) => setNewResDisplayName(e.target.value)}
+                      placeholder="علی رضایی"
+                      className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      نام برند اختصاصی اپلیکیشن نماینده
+                    </label>
+                    <input
+                      type="text"
+                      value={newResBrandName}
+                      onChange={(e) => setNewResBrandName(e.target.value)}
+                      placeholder="پارس نت VPN"
+                      className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      سهمیه حجم اولیه (GB)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={newResQuotaGB}
+                      onChange={(e) => setNewResQuotaGB(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      نرخ هر گیگ (تومان)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={newResPricePerGB}
+                      onChange={(e) => setNewResPricePerGB(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      کد اتصال (اختیاری)
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={newResCustomCode}
+                      onChange={(e) => setNewResCustomCode(e.target.value.toUpperCase())}
+                      placeholder="خودکار RES-..."
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                {resellerAvailableInbounds.length > 0 && (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        این‌باندهای مجاز نماینده (اختیاری)
+                      </span>
+                      <span className="text-[11px] text-[#0061FF] font-bold">
+                        {newResAllowedInboundIds.length === 0
+                          ? `همه (${resellerAvailableInbounds.length} سرور)`
+                          : `${newResAllowedInboundIds.length} سرور انتخاب‌شده`}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {resellerAvailableInbounds.map((inb) => {
+                        const checked = newResAllowedInboundIds.includes(inb.inboundId);
+                        return (
+                          <button
+                            key={inb.inboundId}
+                            type="button"
+                            onClick={() =>
+                              setNewResAllowedInboundIds((prev) =>
+                                prev.includes(inb.inboundId)
+                                  ? prev.filter((id) => id !== inb.inboundId)
+                                  : [...prev, inb.inboundId]
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                              checked
+                                ? 'bg-[#0061FF] text-white border-[#0061FF]'
+                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            #{inb.inboundId} {inb.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isCreatingReseller}
+                  className="w-full py-2.5 px-4 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/20 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{isCreatingReseller ? 'در حال ثبت...' : 'ساخت حساب نمایندگی و تولید کد اتصال'}</span>
+                </button>
+              </form>
+            </div>
+
+            {/* Resellers List & Quota Control */}
+            <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Users className="w-5 h-5 text-[#0061FF]" />
+                  لیست نمایندگان فعال و مدیریت سهمیه حجم ({resellers.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={fetchResellersData}
+                  className="px-3 py-1.5 text-xs font-bold text-[#0061FF] bg-[#EEF4FF] dark:bg-slate-800 rounded-xl flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  بروزرسانی
+                </button>
+              </div>
+
+              {resellers.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  هنوز نماینده‌ای ساخته نشده است. از فرم سمت راست اولین نماینده را اضافه کنید.
+                </div>
+              ) : (
+                <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
+                  {resellers.map((r) => {
+                    const pct = r.quotaTotalGB > 0 ? Math.min(100, Math.round((r.quotaUsedGB / r.quotaTotalGB) * 100)) : 0;
+                    const adjustVal = quotaAdjustInputs[r.id] ?? '50';
+                    return (
+                      <div
+                        key={r.id}
+                        className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-bold text-slate-900 dark:text-white">{r.brandName}</span>
+                              <span className="text-xs font-mono text-slate-500" dir="ltr">@{r.username}</span>
+                              <span
+                                className={`text-[11px] font-bold ${
+                                  r.status === 'active' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                                }`}
+                              >
+                                · {r.status === 'active' ? 'فعال' : 'مسدود'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-3">
+                              <span>کاربران: <strong className="font-mono text-slate-800 dark:text-slate-200">{r.usersCount}</strong></span>
+                              <span>اشتراک فعال: <strong className="font-mono text-emerald-600">{r.activeSubscriptionsCount}</strong></span>
+                              <span>نرخ هر GB: <strong className="font-mono">{r.pricePerGBTomans.toLocaleString('fa-IR')} ت</strong></span>
+                              <span>
+                                سرورها:{' '}
+                                <strong className="font-mono text-[#0061FF]">
+                                  {Array.isArray(r.allowedInboundIds) && r.allowedInboundIds.length > 0
+                                    ? r.allowedInboundIds.map((id) => `#${id}`).join(', ')
+                                    : `همه (${resellerAvailableInbounds.length})`}
+                                </strong>
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 rounded-lg">
+                              <span className="text-[11px] text-slate-400">کد اپ:</span>
+                              <span className="font-mono text-xs font-black text-[#0061FF]" dir="ltr">{r.resellerCode}</span>
+                              <button
+                                type="button"
+                                onClick={() => copyToClipboard(r.resellerCode, `rescode_${r.id}`)}
+                                className="text-[#0061FF]"
+                                title="کپی کد اتصال نماینده"
+                              >
+                                {copiedSection === `rescode_${r.id}` ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Quota Bar */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-slate-600 dark:text-slate-300">
+                              سهمیه باقی‌مانده: <strong className="font-mono text-[#0061FF] tabular-nums" dir="ltr">{r.quotaRemainingGB} GB</strong>
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500 tabular-nums" dir="ltr">
+                              Used {r.quotaUsedGB} / {r.quotaTotalGB} GB ({pct}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-[#0061FF] rounded-full transition-all"
+                              style={{ width: `${Math.max(0, 100 - pct)}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        {/* Actions Row */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={1}
+                              value={adjustVal}
+                              onChange={(e) => setQuotaAdjustInputs((p) => ({ ...p, [r.id]: e.target.value }))}
+                              className="w-20 px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                              placeholder="GB"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustResellerQuota(r.id, 1)}
+                              className="px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer"
+                            >
+                              + شارژ حجم
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustResellerQuota(r.id, -1)}
+                              className="px-2.5 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/50 hover:bg-amber-200 rounded-lg cursor-pointer"
+                            >
+                              - کسر حجم
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleResetResellerPassword(r)}
+                              className="px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg flex items-center gap-1 cursor-pointer"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              تغییر رمز
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleResellerStatus(r)}
+                              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg flex items-center gap-1 cursor-pointer ${
+                                r.status === 'active'
+                                  ? 'text-amber-600 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800'
+                                  : 'text-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800'
+                              }`}
+                            >
+                              <Power className="w-3 h-3" />
+                              {r.status === 'active' ? 'تعلیق' : 'فعال‌سازی'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteReseller(r)}
+                              className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                              title="حذف نماینده"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Pending Wholesale Quota Orders + Wholesale Packages Settings */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <ShoppingBag className="w-5 h-5 text-[#0061FF]" />
+                سفارش‌های خرید حجم عمده نمایندگان ({resellerOrders.length})
+              </h3>
+
+              {resellerOrders.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  هنوز هیچ سفارش خرید حجمی از سمت نمایندگان ثبت نشده است.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                        <th className="py-2.5 px-3">نماینده</th>
+                        <th className="py-2.5 px-3">حجم</th>
+                        <th className="py-2.5 px-3">مبلغ</th>
+                        <th className="py-2.5 px-3">شماره پیگیری</th>
+                        <th className="py-2.5 px-3">وضعیت</th>
+                        <th className="py-2.5 px-3 text-center">عملیات</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {resellerOrders.map((ord) => (
+                        <tr key={ord.id}>
+                          <td className="py-2.5 px-3">
+                            <div className="font-bold text-slate-900 dark:text-white">{ord.resellerBrandName}</div>
+                            <div className="text-[11px] font-mono text-slate-400">@{ord.resellerUsername}</div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-[#0061FF]">{ord.trafficGB} GB</td>
+                          <td className="py-2.5 px-3 font-mono">{ord.amountTomans.toLocaleString('fa-IR')} ت</td>
+                          <td className="py-2.5 px-3 text-slate-500">{ord.paymentRef || '—'}</td>
+                          <td className="py-2.5 px-3 font-bold">
+                            {ord.status === 'pending' && <span className="text-amber-600">در انتظار تایید</span>}
+                            {ord.status === 'approved' && <span className="text-emerald-600">تایید و شارژ شد</span>}
+                            {ord.status === 'rejected' && <span className="text-red-600">رد شد</span>}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            {ord.status === 'pending' ? (
+                              <div className="flex items-center justify-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleReviewResellerOrder(ord.id, 'approve')}
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                                >
+                                  تایید و شارژ
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleReviewResellerOrder(ord.id, 'reject')}
+                                  className="px-2.5 py-1 bg-red-600 hover:bg-red-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                                >
+                                  رد
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">بررسی شده</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Wholesale Packages & Price/GB Settings */}
+            <div className="xl:col-span-5 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Coins className="w-5 h-5 text-[#0061FF]" />
+                تعرفه پایه و بسته‌های خرید حجم عمده
+              </h3>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  نرخ پیش‌فرض هر گیگابایت عمده (تومان)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={resellerDefaultPrice}
+                  onChange={(e) => setResellerDefaultPrice(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-300">
+                  <span>بسته‌های پیش‌فرض در پنل نمایندگان</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setResellerPackages((prev) => [
+                        ...prev,
+                        { id: `rpack_${Date.now()}`, title: 'بسته جدید عمده', trafficGB: 200, priceTomans: 480000 },
+                      ])
+                    }
+                    className="text-[#0061FF] hover:underline flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    افزودن بسته
+                  </button>
+                </div>
+
+                {resellerPackages.map((pkg, idx) => (
+                  <div key={pkg.id} className="grid grid-cols-12 gap-2 items-center">
+                    <input
+                      type="number"
+                      min={1}
+                      value={pkg.trafficGB}
+                      onChange={(e) =>
+                        setResellerPackages((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, trafficGB: Number(e.target.value), title: `بسته ${e.target.value} گیگابایت عمده` } : item))
+                        )
+                      }
+                      className="col-span-4 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg"
+                      placeholder="GB"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={pkg.priceTomans}
+                      onChange={(e) =>
+                        setResellerPackages((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, priceTomans: Number(e.target.value) } : item))
+                        )
+                      }
+                      className="col-span-6 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg"
+                      placeholder="قیمت تومان"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setResellerPackages((prev) => prev.filter((_, i) => i !== idx))}
+                      className="col-span-2 p-1.5 text-slate-400 hover:text-red-500 flex justify-center"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {resellerPkgSaveMsg && (
+                <div className="text-xs font-bold text-emerald-600">{resellerPkgSaveMsg}</div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleSaveResellerPackages}
+                className="w-full py-2.5 px-4 text-xs font-bold text-white bg-[#0061FF] hover:bg-[#0052D6] rounded-xl cursor-pointer"
+              >
+                ذخیره تعرفه‌ها و بسته‌های نمایندگی
+              </button>
+            </div>
+          </div>
+
+          {/* Quota Ledger */}
+          {resellerLogs.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                آخرین تراکنش‌های سهمیه حجم نمایندگان
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto">
+                {resellerLogs.slice(0, 20).map((lg) => (
+                  <div
+                    key={lg.id}
+                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                        {lg.resellerBrandName ? `${lg.resellerBrandName}: ` : ''}{lg.description}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {new Date(lg.createdAt).toLocaleDateString('fa-IR')} · {new Date(lg.createdAt).toLocaleTimeString('fa-IR')}
+                      </div>
+                    </div>
+                    <span className={`font-mono font-bold shrink-0 ${lg.deltaGB >= 0 ? 'text-emerald-600' : 'text-amber-600'}`} dir="ltr">
+                      {lg.deltaGB >= 0 ? `+${lg.deltaGB}` : lg.deltaGB} GB
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
