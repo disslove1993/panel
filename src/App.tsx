@@ -73,6 +73,20 @@ type ActiveSection = 'inbounds' | 'bridge' | 'clients' | 'servers' | 'manual-con
 
 export default function App() {
   const [isDark, setIsDark] = useState<boolean>(false);
+  const [panelBrandName, setPanelBrandName] = useState<string>('پنل چشمک');
+
+  useEffect(() => {
+    fetch('/api/auth/branding')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.success && d.brandName) {
+          setPanelBrandName(d.brandName);
+          document.title = `${d.brandName} | مدیریت پیشرفته ثنایی و پل ارتباطی`;
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const [authToken, setAuthToken] = useState<string>(() => {
     try {
       return localStorage.getItem(AUTH_TOKEN_KEY) || '';
@@ -670,7 +684,7 @@ export default function App() {
           <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] flex items-center justify-center text-white shadow-md shadow-blue-500/25">
             <Eye className="w-5 h-5" />
           </span>
-          <span>پنل چشمک · نسخه ۴</span>
+          <span>{panelBrandName} · نسخه ۴</span>
         </a>
 
         {/* Zone 2: 5 concise single-line navigation links */}
@@ -1989,7 +2003,14 @@ export default function App() {
 
           {/* SECTION 5: MOBILE APP BRIDGE (USERS, SIMULATOR, PROMPT & API DOCS) */}
           {activeSection === 'bridge' && (
-            <BridgeManagementView onRefreshPanel={handleRefreshActivePanel} authToken={authToken} />
+            <BridgeManagementView
+            onRefreshPanel={handleRefreshActivePanel}
+            authToken={authToken}
+            onBrandChange={(b) => {
+              setPanelBrandName(b);
+              document.title = `${b} | مدیریت پیشرفته ثنایی و پل ارتباطی`;
+            }}
+          />
           )}
         </main>
       </div>

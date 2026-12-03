@@ -74,6 +74,8 @@ const DEFAULT_SETTINGS: BridgeSettings = {
   apiKey: 'bridge_secret_key_2026',
   adminUsername: 'admin',
   adminPassword: 'admin',
+  brandName: 'چشمک VPN',
+  appBrandName: 'چشمک VPN',
   defaultInboundId: 1,
   welcomeTokens: 1000,
   freeTrialTrafficGB: 1,

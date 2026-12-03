@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Shield, Lock, User, Eye, EyeOff, ArrowLeft, AlertCircle, Sparkles } from 'lucide-react';
 import { AuthSessionUser } from '../types/bridge';
 
@@ -12,6 +12,18 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [brandName, setBrandName] = useState('پنل مدیریت چشمک');
+
+  useEffect(() => {
+    fetch('/api/auth/branding')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.success && d.brandName) {
+          setBrandName(d.brandName);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,7 +63,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-sky-500/20 mb-4">
               <Shield className="w-8 h-8 text-white" />
             </div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">پنل مدیریت چشمک</h1>
+            <h1 className="text-2xl font-bold text-white tracking-tight">{brandName}</h1>
             <p className="text-sm text-slate-400 mt-1.5">
               ورود یکپارچه مدیر کل و پنل اختصاصی نمایندگان (Resellers)
             </p>

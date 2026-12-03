@@ -52,6 +52,8 @@ export const ResellerDashboardView: React.FC<ResellerDashboardViewProps> = ({
   const [exportBundle, setExportBundle] = useState<any>(null);
   const [apkStatus, setApkStatus] = useState<any>(null);
   const [buildingApk, setBuildingApk] = useState(false);
+  const [brandNameInput, setBrandNameInput] = useState('');
+  const [savingBrand, setSavingBrand] = useState(false);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -97,6 +99,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardViewProps> = ({
       const apkData = await apkRes.json();
       if (dashData.success) {
         setReseller(dashData.reseller);
+        setBrandNameInput(dashData.reseller?.name || '');
         setServerUrl(dashData.serverUrl || window.location.origin);
         setApiBaseUrl(dashData.apiBaseUrl || `${window.location.origin}/api/bridge`);
         setAllowedInbounds(dashData.allowedInbounds || []);
@@ -158,6 +161,33 @@ export const ResellerDashboardView: React.FC<ResellerDashboardViewProps> = ({
     a.download = `reseller-${authUser.username}-app-config.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleSaveBrandName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!brandNameInput.trim()) {
+      showToast('error', 'نام برند نمی‌تواند خالی باشد.');
+      return;
+    }
+    setSavingBrand(true);
+    try {
+      const res = await fetch('/api/reseller/brand', {
+        method: 'PUT',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ brandName: brandNameInput.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast('error', data?.message || 'خطا در ذخیره نام برند.');
+        return;
+      }
+      showToast('success', data.message);
+      fetchDashboard();
+    } catch {
+      showToast('error', 'خطا در ارتباط با سرور.');
+    } finally {
+      setSavingBrand(false);
+    }
   };
 
   const handleBuildResellerApk = async () => {
@@ -424,6 +454,28 @@ export const ResellerDashboardView: React.FC<ResellerDashboardViewProps> = ({
                 <span>{copiedKey === 'conn_code' ? 'کپی شد' : 'کپی کد'}</span>
               </button>
             </div>
+
+            <form onSubmit={handleSaveBrandName} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                نام برند پنل و اپلیکیشن شما (جایگزین «چشمک VPN» در اپ):
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={brandNameInput}
+                  onChange={(e) => setBrandNameInput(e.target.value)}
+                  placeholder="مثال: آریا VPN یا AriaNet"
+                  className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs outline-none focus:border-sky-500"
+                />
+                <button
+                  type="submit"
+                  disabled={savingBrand}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {savingBrand ? 'در حال ذخیره...' : 'ذخیره نام برند'}
+                </button>
+              </div>
+            </form>
 
             <div className="space-y-2 text-xs">
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800">

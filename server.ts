@@ -1169,6 +1169,15 @@ async function startServer() {
     });
   });
 
+  app.get('/api/auth/branding', (_req, res) => {
+    const settings = bridgeStore.getSettings();
+    res.json({
+      success: true,
+      brandName: settings.brandName?.trim() || 'پنل چشمک',
+      appBrandName: settings.appBrandName?.trim() || settings.brandName?.trim() || 'چشمک VPN',
+    });
+  });
+
   app.get('/api/auth/me', (req, res) => {
     const session = extractAuthSession(req);
     if (!session) {
@@ -2465,15 +2474,45 @@ async function startServer() {
   });
 
   // 12. Health Check & Ping (Used by Mobile App Admin Settings to test Bridge URL)
-  app.get(['/api/bridge/health', '/api/bridge/ping'], (_req, res) => {
+  app.get(['/api/bridge/health', '/api/bridge/ping'], (req, res) => {
+    const settings = bridgeStore.getSettings();
+    const resellerCtx = resolveResellerFromRequest(req);
+    const activeBrandName =
+      resellerCtx.reseller?.name?.trim() ||
+      settings.appBrandName?.trim() ||
+      settings.brandName?.trim() ||
+      'چشمک VPN';
+
     res.json({
       status: 'ok',
       online: true,
-      server: 'Cheshmak Panel v4.0',
+      server: `${activeBrandName} Panel v4.0`,
+      brandName: activeBrandName,
       version: '4.0.0',
       timestamp: Date.now(),
       sanaeiConnected: true,
-      welcomeTokens: bridgeStore.getSettings().welcomeTokens,
+      welcomeTokens: settings.welcomeTokens,
+    });
+  });
+
+  // Reseller: Update own Brand Name
+  app.put('/api/reseller/brand', requireResellerAuth, (req, res) => {
+    const reseller = (req as any).reseller as BridgeReseller;
+    const rawName = String(req.body?.brandName ?? req.body?.name ?? '').trim();
+    if (!rawName) {
+      return res.status(400).json({
+        success: false,
+        message: 'نام برند یا پنل نمی‌تواند خالی باشد.',
+      });
+    }
+    const updated = bridgeStore.updateReseller(reseller.id, { name: rawName });
+    if (!updated) {
+      return res.status(404).json({ success: false, message: 'حساب نماینده یافت نشد.' });
+    }
+    res.json({
+      success: true,
+      message: `نام برند شما به «${rawName}» تغییر یافت و در ساخت APK و خروجی اپ اعمال می‌شود.`,
+      reseller: formatResellerSummary(updated),
     });
   });
 
@@ -3120,6 +3159,10 @@ async function startServer() {
       plans,
       walletPackages,
       giftCodes,
+      brandName,
+      appBrandName,
+      adminUsername,
+      adminPassword,
     } = req.body;
 
     const finalBotToken = telegramBotToken !== undefined ? telegramBotToken : botToken;
@@ -3147,6 +3190,10 @@ async function startServer() {
       ...(bankName !== undefined ? { bankName: String(bankName).trim() } : {}),
       ...(finalBotToken !== undefined ? { telegramBotToken: String(finalBotToken).trim() } : {}),
       ...(finalAdminChatId !== undefined ? { telegramAdminChatId: String(finalAdminChatId).trim() } : {}),
+      ...(brandName !== undefined && String(brandName).trim() ? { brandName: String(brandName).trim() } : {}),
+      ...(appBrandName !== undefined && String(appBrandName).trim() ? { appBrandName: String(appBrandName).trim() } : {}),
+      ...(adminUsername !== undefined && String(adminUsername).trim() ? { adminUsername: String(adminUsername).trim() } : {}),
+      ...(adminPassword !== undefined && String(adminPassword).trim() ? { adminPassword: String(adminPassword) } : {}),
       ...(Array.isArray(plans) ? { plans } : {}),
       ...(Array.isArray(walletPackages) ? { walletPackages } : {}),
       ...(Array.isArray(giftCodes) ? { giftCodes } : {}),
@@ -3923,7 +3970,15 @@ async function startServer() {
           configData = {};
         }
       }
+      const adminSettings = bridgeStore.getSettings();
+      const targetBrandName =
+        (req.body?.appBrandName && String(req.body.appBrandName).trim()) ||
+        (req.body?.brandName && String(req.body.brandName).trim()) ||
+        adminSettings.appBrandName?.trim() ||
+        adminSettings.brandName?.trim() ||
+        'چشمک VPN';
       configData.bridge_server_url = targetServerUrl;
+      configData.app_brand = targetBrandName;
       fs.writeFileSync(configJsonPath, JSON.stringify(configData, null, 2), 'utf-8');
       broadcastApkLog(`[OK] Updated ${configJsonPath} -> ${JSON.stringify(configData)}`);
 

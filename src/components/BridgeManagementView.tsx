@@ -50,10 +50,11 @@ import { AdminResellersTab } from './AdminResellersTab';
 interface BridgeManagementViewProps {
   onRefreshPanel: () => void;
   authToken?: string;
+  onBrandChange?: (brandName: string) => void;
 }
 
-export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRefreshPanel, authToken }) => {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'plans' | 'users' | 'resellers' | 'wallet' | 'docs' | 'vps' | 'apk' | 'simulator'>('dashboard');
+export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRefreshPanel, authToken, onBrandChange }) => {
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'plans' | 'users' | 'resellers' | 'settings' | 'wallet' | 'docs' | 'vps' | 'apk' | 'simulator'>('dashboard');
   const [users, setUsers] = useState<BridgeUser[]>([]);
   const [plans, setPlans] = useState<BridgePlan[]>([]);
   const [servers, setServers] = useState<BridgeServerItem[]>([]);
@@ -119,6 +120,12 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
   const [welcomeTokensInput, setWelcomeTokensInput] = useState('1000');
   const [freeTrialTrafficGBInput, setFreeTrialTrafficGBInput] = useState('1');
   const [freeTrialDaysInput, setFreeTrialDaysInput] = useState('3');
+  const [brandNameInput, setBrandNameInput] = useState('چشمک VPN');
+  const [appBrandNameInput, setAppBrandNameInput] = useState('چشمک VPN');
+  const [adminUsernameInput, setAdminUsernameInput] = useState('admin');
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [isSavingAdminBranding, setIsSavingAdminBranding] = useState(false);
+  const [adminBrandingMsg, setAdminBrandingMsg] = useState<string | null>(null);
   const [onboardingSaveMsg, setOnboardingSaveMsg] = useState<string | null>(null);
   const [isSavingOnboarding, setIsSavingOnboarding] = useState(false);
 
@@ -207,6 +214,17 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
         }
         if (data.settings?.freeTrialDays !== undefined) {
           setFreeTrialDaysInput(String(data.settings.freeTrialDays));
+        }
+        if (data.settings?.brandName) {
+          setBrandNameInput(String(data.settings.brandName));
+        }
+        if (data.settings?.appBrandName) {
+          setAppBrandNameInput(String(data.settings.appBrandName));
+        } else if (data.settings?.brandName) {
+          setAppBrandNameInput(String(data.settings.brandName));
+        }
+        if (data.settings?.adminUsername) {
+          setAdminUsernameInput(String(data.settings.adminUsername));
         }
         if (data.settings?.zibalMerchant !== undefined) {
           setZibalMerchant(data.settings.zibalMerchant);
@@ -554,6 +572,8 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
           welcomeTokens: welcomeTokensInput !== '' && !isNaN(Number(welcomeTokensInput)) ? Math.max(0, Number(welcomeTokensInput)) : 0,
           freeTrialTrafficGB: freeTrialTrafficGBInput !== '' && !isNaN(Number(freeTrialTrafficGBInput)) ? Math.max(0, Number(freeTrialTrafficGBInput)) : 1,
           freeTrialDays: freeTrialDaysInput !== '' && !isNaN(Number(freeTrialDaysInput)) ? Math.max(1, Number(freeTrialDaysInput)) : 3,
+          brandName: brandNameInput.trim() || 'چشمک VPN',
+          appBrandName: appBrandNameInput.trim() || brandNameInput.trim() || 'چشمک VPN',
         }),
       });
       const data = await safeParseJson(res);
@@ -569,6 +589,40 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
       setOnboardingSaveMsg('خطا در ذخیره تنظیمات: ' + err.message);
     } finally {
       setIsSavingOnboarding(false);
+    }
+  };
+
+  const handleSaveAdminPanelSettings = async () => {
+    setIsSavingAdminBranding(true);
+    setAdminBrandingMsg(null);
+    try {
+      const cleanBrand = brandNameInput.trim() || 'چشمک VPN';
+      const cleanAppBrand = appBrandNameInput.trim() || cleanBrand;
+      const cleanUser = adminUsernameInput.trim() || 'admin';
+      const res = await fetch('/api/bridge/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminUsername: cleanUser,
+          ...(adminPasswordInput.trim() ? { adminPassword: adminPasswordInput.trim() } : {}),
+          brandName: cleanBrand,
+          appBrandName: cleanAppBrand,
+        }),
+      });
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        setAdminBrandingMsg('تنظیمات ورود و برند پنل و اپ با موفقیت ذخیره شد ✅');
+        setAdminPasswordInput('');
+        onBrandChange?.(cleanBrand);
+        fetchBridgeData();
+        setTimeout(() => setAdminBrandingMsg(null), 4000);
+      } else {
+        setAdminBrandingMsg(data?.message || 'خطا در ذخیره تنظیمات پنل.');
+      }
+    } catch (err: any) {
+      setAdminBrandingMsg('خطا در ذخیره تنظیمات: ' + err.message);
+    } finally {
+      setIsSavingAdminBranding(false);
     }
   };
 
@@ -1011,6 +1065,8 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           serverUrl: apkServerUrlInput.trim() || baseUrl,
+          brandName: brandNameInput.trim() || 'چشمک VPN',
+          appBrandName: appBrandNameInput.trim() || brandNameInput.trim() || 'چشمک VPN',
         }),
         signal: controller.signal,
       });
@@ -1381,6 +1437,18 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('settings')}
+              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
+                activeTab === 'settings'
+                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
+              }`}
+            >
+              <Settings2 className="w-4 h-4" />
+              <span>تنظیمات پنل و برند</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('wallet')}
               className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
                 activeTab === 'wallet'
@@ -1455,6 +1523,104 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
             enable: s.isOnline,
           }))}
         />
+      )}
+
+      {/* TAB: ADMIN PANEL & BRANDING SETTINGS */}
+      {activeTab === 'settings' && (
+        <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#F1F5FF] dark:border-slate-800 pb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+                <Shield className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  تنظیمات امنیتی ادمین اصلی و برندینگ پنل / اپ
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  تغییر نام کاربری و رمز عبور مدیر کل، نام برند پنل وب و نام برند اپلیکیشن اصلی (جایگزین چشمک VPN)
+                </p>
+              </div>
+            </div>
+            {adminBrandingMsg && (
+              <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-300 text-xs font-bold">
+                {adminBrandingMsg}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
+                نام کاربری مدیر کل:
+              </label>
+              <input
+                type="text"
+                value={adminUsernameInput}
+                onChange={(e) => setAdminUsernameInput(e.target.value)}
+                dir="ltr"
+                className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] focus:outline-none"
+                placeholder="admin"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
+                رمز عبور جدید مدیر کل:
+              </label>
+              <input
+                type="password"
+                value={adminPasswordInput}
+                onChange={(e) => setAdminPasswordInput(e.target.value)}
+                dir="ltr"
+                className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] focus:outline-none"
+                placeholder="خالی بگذارید تا تغییر نکند"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
+                نام برند پنل وب (Panel Name):
+              </label>
+              <input
+                type="text"
+                value={brandNameInput}
+                onChange={(e) => setBrandNameInput(e.target.value)}
+                className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] focus:outline-none"
+                placeholder="مثال: پنل آلفا"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
+                نام برند اپلیکیشن اصلی (App Brand):
+              </label>
+              <input
+                type="text"
+                value={appBrandNameInput}
+                onChange={(e) => setAppBrandNameInput(e.target.value)}
+                className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] focus:outline-none"
+                placeholder="مثال: Alpha VPN"
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 flex justify-end">
+            <button
+              type="button"
+              onClick={handleSaveAdminPanelSettings}
+              disabled={isSavingAdminBranding}
+              className="px-6 py-2.5 bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-2 cursor-pointer"
+            >
+              {isSavingAdminBranding ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <Check className="w-4 h-4" />
+              )}
+              <span>ذخیره نام کاربری، رمز و برند پنل/اپ</span>
+            </button>
+          </div>
+        </div>
       )}
 
       {/* TAB: DASHBOARD & CIRCULAR DONUT USAGE CHART */}
@@ -1843,7 +2009,20 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
+                  نام برند پنل و اپلیکیشن (Brand Name):
+                </label>
+                <input
+                  type="text"
+                  value={brandNameInput}
+                  onChange={(e) => setBrandNameInput(e.target.value)}
+                  className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] focus:outline-none"
+                  placeholder="مثال: چشمک VPN یا Nova VPN"
+                />
+                <p className="text-[10px] text-slate-500">این نام جایگزین «چشمک VPN» در کل اپ اندروید شما می‌شود</p>
+              </div>
               <div className="space-y-1.5">
                 <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
                   توکن هدیه ثبت‌نام (Welcome Tokens):

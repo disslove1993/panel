@@ -168,6 +168,8 @@ export interface BridgeSettings {
   authSecret?: string;
   adminUsername?: string;
   adminPassword?: string;
+  brandName?: string;
+  appBrandName?: string;
   defaultInboundId: number;
   welcomeTokens: number;
   freeTrialTrafficGB?: number;
