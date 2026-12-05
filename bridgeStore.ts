@@ -718,7 +718,7 @@ class BridgeStoreManager {
     if (!code || !this.data.resellers) return undefined;
     const clean = code.trim().toUpperCase();
     return Object.values(this.data.resellers).find((r) =>
-      String(r?.resellerCode || r?.connectionCode || '').trim().toUpperCase() === clean
+      String(r?.resellerCode || (r as any)?.connectionCode || '').trim().toUpperCase() === clean
     );
   }
 
