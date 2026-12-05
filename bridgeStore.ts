@@ -202,7 +202,7 @@ class BridgeStoreManager {
           redeemedCodes: parsed.redeemedCodes || {},
           orders: parsed.orders || {},
           cardOrders: parsed.cardOrders || {},
-          resellers: parsed.resellers || {},
+          resellers: this.normalizeResellers(parsed.resellers || {}),
           resellerQuotaOrders: parsed.resellerQuotaOrders || {},
           resellerQuotaLogs: parsed.resellerQuotaLogs || [],
         };
@@ -699,6 +699,46 @@ class BridgeStoreManager {
     return Object.values(this.data.resellers)
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((r) => this.toPublicReseller(r));
+  }
+
+  /** رکوردهای قدیمی نماینده‌ها را به ساختار فعلی تبدیل می‌کند (بدون از دست رفتن داده) */
+  private normalizeResellers(raw: Record<string, any>): Record<string, ResellerAccount> {
+    const out: Record<string, ResellerAccount> = {};
+    for (const [key, value] of Object.entries(raw || {})) {
+      if (!value || typeof value !== 'object') continue;
+      const r: any = { ...value };
+      const id = r.id || key;
+      const code = String(r.resellerCode || r.connectionCode || '').trim().toUpperCase();
+      out[key] = {
+        ...r,
+        id,
+        username: String(r.username || '').trim().toLowerCase(),
+        passwordHash: String(r.passwordHash || r.password || ''),
+        displayName: String(r.displayName || r.name || r.username || '').trim(),
+        brandName: String(r.brandName || r.displayName || r.name || r.username || '').trim(),
+        resellerCode: code,
+        status: r.status === 'suspended' || r.isActive === false ? 'suspended' : 'active',
+        quotaTotalGB:
+          Number(r.quotaTotalGB) > 0
+            ? Number(r.quotaTotalGB)
+            : Number(r.totalQuotaBytes) > 0
+              ? Number((Number(r.totalQuotaBytes) / 1073741824).toFixed(2))
+              : 0,
+        quotaUsedGB:
+          Number(r.quotaUsedGB) > 0
+            ? Number(r.quotaUsedGB)
+            : Number(r.usedQuotaBytes) > 0
+              ? Number((Number(r.usedQuotaBytes) / 1073741824).toFixed(2))
+              : 0,
+        pricePerGBTomans: Number(r.pricePerGBTomans) || 0,
+        notes: r.notes || '',
+        allowedInboundIds: Array.isArray(r.allowedInboundIds) ? r.allowedInboundIds : [],
+        plans: Array.isArray(r.plans) ? r.plans : [],
+        createdAt: Number(r.createdAt) || Date.now(),
+        updatedAt: Number(r.updatedAt) || Number(r.createdAt) || Date.now(),
+      } as ResellerAccount;
+    }
+    return out;
   }
 
   findResellerById(id: string): ResellerAccount | undefined {

@@ -1094,10 +1094,8 @@ async function startServer() {
           displayName: 'مدیر کل سیستم',
         });
         setSessionCookie(req, res, token);
-        return res.json({
-          success: true,
-          session: { token, role: 'admin', username: envUser, displayName: 'مدیر کل سیستم' },
-        });
+        const session = { token, role: 'admin', username: envUser, displayName: 'مدیر کل سیستم' };
+        return res.json({ success: true, token, user: session, session });
       }
     } else {
       const storedAdminUser = (settings.adminUsername || 'admin').trim().toLowerCase();
@@ -1118,16 +1116,30 @@ async function startServer() {
           displayName: 'مدیر کل سیستم',
         });
         setSessionCookie(req, res, token);
-        return res.json({
-          success: true,
-          session: { token, role: 'admin', username: storedAdminUser, displayName: 'مدیر کل سیستم' },
-        });
+        const session = { token, role: 'admin', username: storedAdminUser, displayName: 'مدیر کل سیستم' };
+        return res.json({ success: true, token, user: session, session });
       }
     }
 
     // 2. Check Reseller credentials
     const reseller = bridgeStore.findResellerByUsername(username);
-    if (reseller && verifyPasswordHash(password, reseller.passwordHash)) {
+    const legacyResellerPass = String((reseller as any)?.password || '');
+    let resellerPassOk = false;
+    if (reseller) {
+      if (reseller.passwordHash) {
+        resellerPassOk = verifyPasswordHash(password, reseller.passwordHash);
+      } else if (legacyResellerPass) {
+        resellerPassOk = safeTimingEqual(password, legacyResellerPass);
+        if (resellerPassOk) {
+          // ارتقای خودکار رمز قدیمی به هش امن
+          bridgeStore.updateReseller(reseller.id, {
+            passwordHash: hashPassword(password),
+            ...( { password: '' } as any),
+          });
+        }
+      }
+    }
+    if (reseller && resellerPassOk) {
       if (reseller.status !== 'active') {
         return res.status(403).json({
           success: false,
@@ -1143,18 +1155,16 @@ async function startServer() {
         brandName: reseller.brandName,
       });
       setSessionCookie(req, res, token);
-      return res.json({
-        success: true,
-        session: {
-          token,
-          role: 'reseller',
-          username: reseller.username,
-          displayName: reseller.displayName,
-          resellerId: reseller.id,
-          resellerCode: reseller.resellerCode,
-          brandName: reseller.brandName,
-        },
-      });
+      const session = {
+        token,
+        role: 'reseller',
+        username: reseller.username,
+        displayName: reseller.displayName,
+        resellerId: reseller.id,
+        resellerCode: reseller.resellerCode,
+        brandName: reseller.brandName,
+      };
+      return res.json({ success: true, token, user: session, session });
     }
 
     return res.status(401).json({
