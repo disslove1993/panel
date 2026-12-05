@@ -709,13 +709,17 @@ class BridgeStoreManager {
   findResellerByUsername(username: string): ResellerAccount | undefined {
     if (!username || !this.data.resellers) return undefined;
     const clean = username.trim().toLowerCase();
-    return Object.values(this.data.resellers).find((r) => r.username.toLowerCase() === clean);
+    return Object.values(this.data.resellers).find((r) =>
+      String(r?.username || '').trim().toLowerCase() === clean
+    );
   }
 
   findResellerByCode(code: string): ResellerAccount | undefined {
     if (!code || !this.data.resellers) return undefined;
     const clean = code.trim().toUpperCase();
-    return Object.values(this.data.resellers).find((r) => r.resellerCode.toUpperCase() === clean);
+    return Object.values(this.data.resellers).find((r) =>
+      String(r?.resellerCode || r?.connectionCode || '').trim().toUpperCase() === clean
+    );
   }
 
   createReseller(payload: {
