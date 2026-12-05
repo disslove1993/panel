@@ -107,6 +107,12 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
       setIsHamburgerOpen(false);
     }
   }, [requestedTab]);
+
+  useEffect(() => {
+    setIsPlanModalOpen(false);
+    setIsWalletPkgModalOpen(false);
+    setViewingReceiptModal(null);
+  }, [activeTab]);
   const [users, setUsers] = useState<BridgeUser[]>([]);
   const [plans, setPlans] = useState<BridgePlan[]>([]);
   const [servers, setServers] = useState<BridgeServerItem[]>([]);
@@ -2492,17 +2498,24 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
 
       {/* PLAN ADD / EDIT MODAL */}
       {isPlanModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                <Sliders className="w-4 h-4 text-sky-400" />
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setIsPlanModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl my-8"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-[#0061FF] dark:text-sky-400" />
                 <span>{editingPlan ? `ویرایش پلن «${editingPlan.name}»` : 'ایجاد پلن جدید'}</span>
               </h4>
               <button
                 type="button"
                 onClick={() => setIsPlanModalOpen(false)}
-                className="text-slate-400 hover:text-white"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors"
+                aria-label="بستن"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2510,66 +2523,66 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
 
             <div className="space-y-3">
               <div>
-                <label className="text-xs text-slate-300 block mb-1">نام و عنوان پلن:</label>
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">نام و عنوان پلن:</label>
                 <input
                   type="text"
                   value={planForm.name}
                   onChange={(e) => setPlanForm({ ...planForm, name: e.target.value })}
                   placeholder="مثلاً ۱ ماه ۱۰ گیگابایت"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                  className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs text-slate-300 block mb-1">حجم ترافیک (GB):</label>
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">حجم ترافیک (GB):</label>
                   <input
                     type="number"
                     value={planForm.trafficGB}
                     onChange={(e) => setPlanForm({ ...planForm, trafficGB: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-sky-500 focus:outline-none"
+                    className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="text-xs text-slate-300 block mb-1">مدت زمان (روز):</label>
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">مدت زمان (روز):</label>
                   <input
                     type="number"
                     value={planForm.periodDays}
                     onChange={(e) => setPlanForm({ ...planForm, periodDays: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-sky-500 focus:outline-none"
+                    className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs text-slate-300 block mb-1">قیمت به توکن:</label>
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">قیمت به توکن:</label>
                   <input
                     type="number"
                     value={planForm.priceTokens}
                     onChange={(e) => setPlanForm({ ...planForm, priceTokens: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-sky-500 focus:outline-none"
+                    className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="text-xs text-slate-300 block mb-1">قیمت به تومان (اختیاری):</label>
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">قیمت به تومان (اختیاری):</label>
                   <input
                     type="number"
                     value={planForm.priceTomans}
                     onChange={(e) => setPlanForm({ ...planForm, priceTomans: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-sky-500 focus:outline-none"
+                    className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="text-xs text-slate-300 block mb-1">سرور / این‌باند اختصاصی:</label>
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">سرور / این‌باند اختصاصی:</label>
                 <select
                   value={planForm.inboundId}
                   onChange={(e) => setPlanForm({ ...planForm, inboundId: Number(e.target.value) })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-sky-500 focus:outline-none"
+                  className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                 >
                   {servers.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -2580,12 +2593,12 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
               </div>
 
               <div>
-                <label className="text-xs text-slate-300 block mb-1">توضیحات پلن:</label>
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">توضیحات پلن:</label>
                 <textarea
                   value={planForm.description}
                   onChange={(e) => setPlanForm({ ...planForm, description: e.target.value })}
                   rows={2}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none resize-none"
+                  className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none resize-none"
                 />
               </div>
 
@@ -2595,19 +2608,19 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                   id="isPopularCheck"
                   checked={planForm.isPopular}
                   onChange={(e) => setPlanForm({ ...planForm, isPopular: e.target.checked })}
-                  className="rounded bg-slate-950 border-slate-800 text-sky-500 focus:ring-sky-500"
+                  className="rounded bg-[#F8FAFF] dark:bg-slate-950 border-[#E6EDFF] dark:border-slate-800 text-[#0061FF] focus:ring-[#0061FF]"
                 />
-                <label htmlFor="isPopularCheck" className="text-xs text-slate-300 select-none">
+                <label htmlFor="isPopularCheck" className="text-xs text-slate-700 dark:text-slate-300 select-none cursor-pointer">
                   نمایش به عنوان «پلن پیشنهادی» در برنامه
                 </label>
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-800 flex gap-2">
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex gap-2">
               <button
                 type="button"
                 onClick={handleSavePlan}
-                className="flex-1 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold transition-all shadow-lg flex items-center justify-center gap-1.5"
+                className="flex-1 py-2.5 bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-blue-500/25 flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Check className="w-4 h-4" />
                 <span>ذخیره اشتراک</span>
@@ -2615,113 +2628,10 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsPlanModalOpen(false)}
-                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition-all"
+                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition-all cursor-pointer"
               >
                 انصراف
               </button>
-            </div>
-          </div>
-
-          {/* Categorized Panel & Security Settings */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Section 3: Sanaei Panels & Connection Settings */}
-            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-4">
-              <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-                <span className="w-10 h-10 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 flex items-center justify-center shrink-0">
-                  <Server className="w-5 h-5" />
-                </span>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    مدیریت اتصال و پنل‌های ثنایی ({connectedPanelsCount})
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    افزودن سرور ثنایی جدید، اتصال دستی یا مدیریت لیست سرورهای ذخیره‌شده
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2.5">
-                {onOpenAddPanel && (
-                  <button
-                    type="button"
-                    onClick={onOpenAddPanel}
-                    className="px-4 py-2.5 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/20 flex items-center gap-2 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>افزودن پنل ثنایی جدید</span>
-                  </button>
-                )}
-                {onOpenManualConnect && (
-                  <button
-                    type="button"
-                    onClick={onOpenManualConnect}
-                    className="px-4 py-2.5 text-xs font-bold text-[#0061FF] dark:text-blue-300 bg-[#EEF4FF] dark:bg-slate-800 hover:bg-blue-100 rounded-xl flex items-center gap-2 cursor-pointer"
-                  >
-                    <Globe className="w-4 h-4" />
-                    <span>اتصال دستی پنل</span>
-                  </button>
-                )}
-                {onOpenServersList && (
-                  <button
-                    type="button"
-                    onClick={onOpenServersList}
-                    className="px-4 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl flex items-center gap-2 cursor-pointer"
-                  >
-                    <Server className="w-4 h-4 text-[#0061FF]" />
-                    <span>لیست سرورهای متصل ({connectedPanelsCount})</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Section 4: Appearance & Account Security Settings */}
-            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-4">
-              <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-                <span className="w-10 h-10 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 flex items-center justify-center shrink-0">
-                  <Shield className="w-5 h-5" />
-                </span>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    تنظیمات ظاهری و امنیتی حساب مدیر
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    حساب فعال: <span className="font-mono font-bold text-[#0061FF]">{adminUsername || 'admin'}</span> — تغییر تم، رمز عبور و خروج
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2.5">
-                {onToggleDark && (
-                  <button
-                    type="button"
-                    onClick={onToggleDark}
-                    className="px-4 py-2.5 text-xs font-bold text-[#0061FF] dark:text-blue-300 bg-[#EEF4FF] dark:bg-slate-800 hover:bg-blue-100 dark:hover:bg-slate-700 rounded-xl flex items-center gap-2 cursor-pointer"
-                  >
-                    {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-[#0061FF]" />}
-                    <span>{isDark ? 'تغییر به حالت روشن' : 'تغییر به حالت تیره'}</span>
-                  </button>
-                )}
-                {onOpenChangePassword && (
-                  <button
-                    type="button"
-                    onClick={onOpenChangePassword}
-                    className="px-4 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl flex items-center gap-2 cursor-pointer"
-                  >
-                    <KeyRound className="w-4 h-4 text-[#0061FF]" />
-                    <span>تغییر رمز عبور</span>
-                  </button>
-                )}
-                {onLogout && (
-                  <button
-                    type="button"
-                    onClick={onLogout}
-                    className="px-4 py-2.5 text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/50 rounded-xl flex items-center gap-2 cursor-pointer"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>خروج از پنل</span>
-                  </button>
-                )}
-              </div>
             </div>
           </div>
         </div>
@@ -3969,16 +3879,16 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
             </div>
 
             {/* Callback URL Configuration & Zibal Domain Guide */}
-            <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl space-y-3">
+            <div className="p-4 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-xl space-y-3">
               <div className="flex items-center justify-between flex-wrap gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-amber-400">
-                  <AlertCircle className="w-4 h-4 text-amber-400" />
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-700 dark:text-amber-400">
+                  <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                   <span>تنظیم آدرس بازگشت درگاه (Callback URL):</span>
                 </div>
-                <span className="text-[11px] text-slate-400">قانون امنیتی شاپرک / زیبال (کد خطا: 106)</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">قانون امنیتی شاپرک / زیبال (کد خطا: 106)</span>
               </div>
 
-              <p className="text-xs text-amber-200/90 leading-relaxed">
+              <p className="text-xs text-amber-800 dark:text-amber-200/90 leading-relaxed">
                 توجه: درگاه زیبال فقط به دامنه‌ای که در پنل کاربری زیبال ثبت کرده‌اید اجازه اتصال می‌دهد. در صورت خالی گذاشتن کادر زیر، آدرس سرور فعلی به صورت خودکار استفاده می‌شود.
               </p>
 
@@ -3988,7 +3898,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                   value={zibalCallbackUrl}
                   onChange={(e) => setZibalCallbackUrl(e.target.value)}
                   placeholder={`${baseUrl}/api/bridge/payment/callback`}
-                  className="px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-slate-100 flex-1 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  className="px-3 py-2 bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 flex-1 focus:outline-none focus:ring-2 focus:ring-amber-500"
                   dir="ltr"
                 />
                 <button
@@ -4001,11 +3911,11 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                <span className="text-slate-400 text-[11px]">انتخاب سریع:</span>
+                <span className="text-slate-500 dark:text-slate-400 text-[11px]">انتخاب سریع:</span>
                 <button
                   type="button"
                   onClick={() => handleUpdateZibalSettings(undefined, `${baseUrl}/api/bridge/payment/callback`)}
-                  className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-sky-300 rounded text-[11px] font-mono transition-colors"
+                  className="px-2.5 py-1 bg-amber-100/70 hover:bg-amber-200/70 dark:bg-slate-800 dark:hover:bg-slate-700 text-sky-700 dark:text-sky-300 rounded text-[11px] font-mono transition-colors"
                 >
                   {baseUrl}/api/bridge/payment/callback (آدرس فعلی پنل)
                 </button>
@@ -4024,9 +3934,9 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                   key={pkg.id}
                   className={`p-5 rounded-2xl border flex flex-col justify-between transition-all ${
                     pkg.id === 'pack_100'
-                      ? 'bg-gradient-to-br from-emerald-500/10 via-slate-900 to-slate-900 border-emerald-500/50 ring-1 ring-emerald-500/30'
+                      ? 'bg-gradient-to-br from-emerald-50 via-white to-white dark:from-emerald-500/10 dark:via-slate-900 dark:to-slate-900 border-emerald-400/60 dark:border-emerald-500/50 ring-1 ring-emerald-500/20 dark:ring-emerald-500/30'
                       : pkg.isPopular
-                      ? 'bg-sky-950/20 border-sky-500/50 ring-1 ring-sky-500/20'
+                      ? 'bg-sky-50/70 dark:bg-sky-950/20 border-sky-400/60 dark:border-sky-500/50 ring-1 ring-sky-500/20'
                       : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
                   }`}
                 >
@@ -4096,17 +4006,24 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
 
           {/* WALLET PACKAGE ADD / EDIT MODAL */}
           {isWalletPkgModalOpen && (
-            <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                  <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                    <Coins className="w-4 h-4 text-amber-400" />
+            <div
+              className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+              onClick={() => setIsWalletPkgModalOpen(false)}
+            >
+              <div
+                className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl my-8"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Coins className="w-4 h-4 text-amber-500 dark:text-amber-400" />
                     <span>{editingWalletPkg ? `ویرایش بسته «${editingWalletPkg.title}»` : 'ایجاد بسته شارژ کیف پول'}</span>
                   </h4>
                   <button
                     type="button"
                     onClick={() => setIsWalletPkgModalOpen(false)}
-                    className="text-slate-400 hover:text-white"
+                    className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors"
+                    aria-label="بستن"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -4114,45 +4031,45 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
 
                 <div className="space-y-3">
                   <div>
-                    <label className="text-xs text-slate-300 block mb-1">عنوان بسته:</label>
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">عنوان بسته:</label>
                     <input
                       type="text"
                       value={walletPkgForm.title}
                       onChange={(e) => setWalletPkgForm({ ...walletPkgForm, title: e.target.value })}
                       placeholder="مثلاً بسته استاندارد ۱۰۰۰ توکن"
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                      className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                     />
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="text-xs text-slate-300 block mb-1">تعداد توکن اصلی:</label>
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">تعداد توکن اصلی:</label>
                       <input
                         type="number"
                         value={walletPkgForm.tokens}
                         onChange={(e) => setWalletPkgForm({ ...walletPkgForm, tokens: Number(e.target.value) })}
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-sky-500 focus:outline-none"
+                        className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                       />
                     </div>
 
                     <div>
-                      <label className="text-xs text-slate-300 block mb-1">توکن هدیه (Bonus):</label>
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">توکن هدیه (Bonus):</label>
                       <input
                         type="number"
                         value={walletPkgForm.bonusTokens}
                         onChange={(e) => setWalletPkgForm({ ...walletPkgForm, bonusTokens: Number(e.target.value) })}
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-sky-500 focus:outline-none"
+                        className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="text-xs text-slate-300 block mb-1">مبلغ قابل پرداخت (تومان):</label>
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">مبلغ قابل پرداخت (تومان):</label>
                     <input
                       type="number"
                       value={walletPkgForm.priceTomans}
                       onChange={(e) => setWalletPkgForm({ ...walletPkgForm, priceTomans: Number(e.target.value) })}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-sky-500 focus:outline-none"
+                      className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-mono focus:border-[#0061FF] dark:focus:border-sky-500 focus:outline-none"
                     />
                   </div>
 
@@ -4162,19 +4079,19 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                       id="isPkgPopularCheck"
                       checked={walletPkgForm.isPopular}
                       onChange={(e) => setWalletPkgForm({ ...walletPkgForm, isPopular: e.target.checked })}
-                      className="rounded bg-slate-950 border-slate-800 text-sky-500 focus:ring-sky-500"
+                      className="rounded bg-[#F8FAFF] dark:bg-slate-950 border-[#E6EDFF] dark:border-slate-800 text-[#0061FF] focus:ring-[#0061FF]"
                     />
-                    <label htmlFor="isPkgPopularCheck" className="text-xs text-slate-300 select-none">
+                    <label htmlFor="isPkgPopularCheck" className="text-xs text-slate-700 dark:text-slate-300 select-none cursor-pointer">
                       نمایش برچسب «پیشنهادی» روی این بسته
                     </label>
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-800 flex gap-2">
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex gap-2">
                   <button
                     type="button"
                     onClick={handleSaveWalletPkg}
-                    className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-lg flex items-center justify-center gap-1.5"
+                    className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-emerald-600/20 flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Check className="w-4 h-4" />
                     <span>ذخیره بسته کیف پول</span>
@@ -4182,7 +4099,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsWalletPkgModalOpen(false)}
-                    className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition-all"
+                    className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition-all cursor-pointer"
                   >
                     انصراف
                   </button>
@@ -4274,42 +4191,42 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
             </div>
 
             {/* Telegram Bot Configuration */}
-            <div className="p-5 bg-gradient-to-br from-sky-500/10 via-slate-800/40 to-slate-900 border border-sky-500/30 rounded-2xl space-y-4">
+            <div className="p-5 bg-gradient-to-br from-sky-50 via-white to-blue-50/40 dark:from-sky-500/10 dark:via-slate-800/40 dark:to-slate-900 border border-sky-200 dark:border-sky-500/30 rounded-2xl space-y-4">
               <div className="flex items-center justify-between flex-wrap gap-2">
-                <div className="flex items-center gap-2 text-sm font-bold text-sky-400">
-                  <Bot className="w-4 h-4 text-sky-400" />
+                <div className="flex items-center gap-2 text-sm font-bold text-sky-700 dark:text-sky-400">
+                  <Bot className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                   <span>اتصال به ربات تلگرام جهت ارسال فیش و دکمه‌های تایید آنی</span>
                 </div>
-                <span className="text-[11px] text-slate-400">تایید دوطرفه: هم از تلگرام و هم از همین پنل وب</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">تایید دوطرفه: هم از تلگرام و هم از همین پنل وب</span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-xs text-slate-300 font-medium flex items-center justify-between">
+                  <label className="text-xs text-slate-700 dark:text-slate-300 font-medium flex items-center justify-between">
                     <span>توکن ربات تلگرام (Bot Token):</span>
-                    <span className="text-[10px] text-slate-400">از @BotFather</span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">از @BotFather</span>
                   </label>
                   <input
                     type="text"
                     value={telegramBotToken}
                     onChange={(e) => setTelegramBotToken(e.target.value)}
                     placeholder="مثلاً 7123456789:AAHk..."
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     dir="ltr"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs text-slate-300 font-medium flex items-center justify-between">
+                  <label className="text-xs text-slate-700 dark:text-slate-300 font-medium flex items-center justify-between">
                     <span>شناسه عددی چت ادمین (Admin Chat ID):</span>
-                    <span className="text-[10px] text-slate-400">از @userinfobot</span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">از @userinfobot</span>
                   </label>
                   <input
                     type="text"
                     value={telegramAdminChatId}
                     onChange={(e) => setTelegramAdminChatId(e.target.value)}
                     placeholder="مثلاً 542198765"
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     dir="ltr"
                   />
                 </div>
@@ -4339,15 +4256,15 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                 </div>
 
                 {telegramTestMsg && (
-                  <div className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200">
+                  <div className="text-xs px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200">
                     {telegramTestMsg}
                   </div>
                 )}
               </div>
 
               {/* Step by step guide */}
-              <div className="text-[11px] text-slate-400 bg-slate-950/60 p-3.5 rounded-xl border border-slate-800 space-y-1.5">
-                <div className="font-bold text-sky-400">راهنمای ۱ دقیقه‌ای راه‌اندازی ربات تلگرام:</div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 bg-white/90 dark:bg-slate-950/60 p-3.5 rounded-xl border border-sky-100 dark:border-slate-800 space-y-1.5">
+                <div className="font-bold text-sky-600 dark:text-sky-400">راهنمای ۱ دقیقه‌ای راه‌اندازی ربات تلگرام:</div>
                 <div>۱. در تلگرام وارد ربات <strong>@BotFather</strong> شده و دستور <code>/newbot</code> را بفرستید و یک نام و آیدی برای ربات خود انتخاب نمایید تا <strong>HTTP API Token</strong> را تحویل دهد.</div>
                 <div>۲. در تلگرام وارد ربات <strong>@userinfobot</strong> شوید تا عدد <strong>Id</strong> حساب خودتان را به شما بدهد و در کادر بالا وارد کنید.</div>
                 <div>۳. وارد ربات اختصاصی که در مرحله ۱ ساختید شده و دکمه <strong>Start</strong> را بزنید، سپس دکمه «تست اتصال به ربات تلگرام» را در همین صفحه لمس کنید!</div>
@@ -4401,7 +4318,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setViewingReceiptModal(order)}
-                                className="relative group block w-14 h-14 rounded-lg overflow-hidden border border-slate-700 bg-slate-900"
+                                className="relative group block w-14 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900"
                               >
                                 <img
                                   src={order.receiptImageUrl}
@@ -4413,7 +4330,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                                 </div>
                               </button>
                             ) : (
-                              <div className="w-14 h-14 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-[10px] text-slate-500 text-center p-1">
+                              <div className="w-14 h-14 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-[10px] text-slate-500 text-center p-1">
                                 بدون عکس
                               </div>
                             )}
@@ -5129,24 +5046,31 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
 
       {/* RECEIPT IMAGE VIEWER MODAL */}
       {viewingReceiptModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                <Eye className="w-4 h-4 text-purple-400" />
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setViewingReceiptModal(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl my-8"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Eye className="w-4 h-4 text-purple-600 dark:text-purple-400" />
                 <span>مشاهده تصویر فیش واریزی ({viewingReceiptModal.id})</span>
               </h4>
               <button
                 type="button"
                 onClick={() => setViewingReceiptModal(null)}
-                className="text-slate-400 hover:text-white"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors"
+                aria-label="بستن"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {viewingReceiptModal.receiptImageUrl ? (
-              <div className="rounded-xl overflow-hidden border border-slate-800 bg-black flex items-center justify-center max-h-[60vh]">
+              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-black flex items-center justify-center max-h-[60vh]">
                 <img
                   src={viewingReceiptModal.receiptImageUrl}
                   alt="فیش واریزی"
@@ -5154,22 +5078,22 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                 />
               </div>
             ) : (
-              <div className="p-8 text-center text-slate-400 text-xs">عکسی همراه این فیش ارسال نشده است.</div>
+              <div className="p-8 text-center text-slate-500 dark:text-slate-400 text-xs">عکسی همراه این فیش ارسال نشده است.</div>
             )}
 
-            <div className="p-3 bg-slate-950 rounded-xl text-xs space-y-1">
-              <div className="flex justify-between text-slate-300">
+            <div className="p-3.5 bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl text-xs space-y-1.5">
+              <div className="flex justify-between text-slate-700 dark:text-slate-300">
                 <span>کاربر:</span>
-                <span className="font-bold">{viewingReceiptModal.userName} ({viewingReceiptModal.userEmail})</span>
+                <span className="font-bold text-slate-900 dark:text-white">{viewingReceiptModal.userName} ({viewingReceiptModal.userEmail})</span>
               </div>
-              <div className="flex justify-between text-slate-300">
+              <div className="flex justify-between text-slate-700 dark:text-slate-300">
                 <span>مبلغ فیش:</span>
-                <span className="font-bold text-emerald-400">{viewingReceiptModal.amountTomans.toLocaleString()} تومان ({viewingReceiptModal.tokens.toLocaleString()} توکن)</span>
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">{viewingReceiptModal.amountTomans.toLocaleString()} تومان ({viewingReceiptModal.tokens.toLocaleString()} توکن)</span>
               </div>
               {viewingReceiptModal.userNotes && (
-                <div className="flex justify-between text-slate-300">
+                <div className="flex justify-between text-slate-700 dark:text-slate-300">
                   <span>یادداشت:</span>
-                  <span className="text-purple-300">{viewingReceiptModal.userNotes}</span>
+                  <span className="text-purple-600 dark:text-purple-300">{viewingReceiptModal.userNotes}</span>
                 </div>
               )}
             </div>
@@ -5183,7 +5107,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                     setViewingReceiptModal(null);
                     handleReviewCardOrder(id, 'approve');
                   }}
-                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow flex items-center justify-center gap-1.5"
+                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
                   <span>تایید و شارژ توکن</span>
@@ -5195,7 +5119,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
                     setViewingReceiptModal(null);
                     handleReviewCardOrder(id, 'reject');
                   }}
-                  className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all shadow flex items-center justify-center gap-1.5"
+                  className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all shadow flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                   <span>رد فیش واریزی</span>

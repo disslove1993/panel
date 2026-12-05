@@ -1808,7 +1808,7 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => setViewingReceiptOrder(ord)}
-                                  className="relative group w-14 h-14 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900"
+                                  className="relative group w-14 h-14 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900"
                                 >
                                   <img
                                     src={ord.receiptImageUrl}
@@ -2334,88 +2334,104 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
 
       {/* Plan Add/Edit Modal */}
       {isPlanModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              {editingPlan ? 'ویرایش پلن نمایندگی' : 'افزودن پلن اشتراک جدید'}
-            </h3>
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setIsPlanModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl my-8"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {editingPlan ? 'ویرایش پلن نمایندگی' : 'افزودن پلن اشتراک جدید'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsPlanModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors"
+                aria-label="بستن"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             <form onSubmit={handlePlanModalSubmit} className="space-y-3">
               <div>
-                <label className="block text-xs font-bold mb-1">عنوان پلن</label>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">عنوان پلن</label>
                 <input
                   type="text"
                   required
                   value={planForm.name}
                   onChange={(e) => setPlanForm({ ...planForm, name: e.target.value })}
                   placeholder="مثلاً اشتراک ۱ ماهه - ۲۰ گیگ"
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                  className="w-full px-3 py-2 text-xs text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold mb-1">حجم (گیگابایت)</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">حجم (گیگابایت)</label>
                   <input
                     type="number"
                     min={1}
                     value={planForm.trafficGB}
                     onChange={(e) => setPlanForm({ ...planForm, trafficGB: Number(e.target.value) })}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    className="w-full px-3 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">مدت (روز)</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">مدت (روز)</label>
                   <input
                     type="number"
                     min={1}
                     value={planForm.periodDays}
                     onChange={(e) => setPlanForm({ ...planForm, periodDays: Number(e.target.value) })}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    className="w-full px-3 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold mb-1">قیمت به توکن</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">قیمت به توکن</label>
                   <input
                     type="number"
                     min={0}
                     value={planForm.priceTokens}
                     onChange={(e) => setPlanForm({ ...planForm, priceTokens: Number(e.target.value) })}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    className="w-full px-3 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">قیمت تومانی</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">قیمت تومانی</label>
                   <input
                     type="number"
                     min={0}
                     value={planForm.priceTomans}
                     onChange={(e) => setPlanForm({ ...planForm, priceTomans: Number(e.target.value) })}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    className="w-full px-3 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1">توضیحات</label>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">توضیحات</label>
                 <input
                   type="text"
                   value={planForm.description}
                   onChange={(e) => setPlanForm({ ...planForm, description: e.target.value })}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                  className="w-full px-3 py-2 text-xs text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                 />
               </div>
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={() => setIsPlanModalOpen(false)}
-                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 dark:bg-slate-800 rounded-xl"
+                  className="px-4 py-2 text-xs font-bold text-slate-700 dark:text-slate-300 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
                 >
                   انصراف
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingPlans}
-                  className="px-5 py-2 text-xs font-bold text-white bg-[#0061FF] rounded-xl"
+                  className="px-5 py-2 text-xs font-bold text-white bg-[#0061FF] hover:bg-[#0052D6] rounded-xl transition-colors cursor-pointer"
                 >
                   ذخیره پلن
                 </button>
@@ -2427,69 +2443,85 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
 
       {/* Wallet Token Package Add/Edit Modal */}
       {isWpkgModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              {editingWpkg ? 'ویرایش بسته شارژ توکن' : 'افزودن بسته شارژ توکن جدید'}
-            </h3>
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setIsWpkgModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl my-8"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {editingWpkg ? 'ویرایش بسته شارژ توکن' : 'افزودن بسته شارژ توکن جدید'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsWpkgModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors"
+                aria-label="بستن"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             <form onSubmit={handleWpkgModalSubmit} className="space-y-3">
               <div>
-                <label className="block text-xs font-bold mb-1">عنوان بسته</label>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">عنوان بسته</label>
                 <input
                   type="text"
                   required
                   value={wpkgForm.title}
                   onChange={(e) => setWpkgForm({ ...wpkgForm, title: e.target.value })}
                   placeholder="مثلاً بسته اقتصادی ۵۰۰ توکن"
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                  className="w-full px-3 py-2 text-xs text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold mb-1">تعداد توکن</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">تعداد توکن</label>
                   <input
                     type="number"
                     min={1}
                     required
                     value={wpkgForm.tokens}
                     onChange={(e) => setWpkgForm({ ...wpkgForm, tokens: Number(e.target.value) })}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    className="w-full px-3 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">توکن هدیه</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">توکن هدیه</label>
                   <input
                     type="number"
                     min={0}
                     value={wpkgForm.bonusTokens}
                     onChange={(e) => setWpkgForm({ ...wpkgForm, bonusTokens: Number(e.target.value) })}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                    className="w-full px-3 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1">قیمت تومانی (جهت واریز کارت به کارت)</label>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">قیمت تومانی (جهت واریز کارت به کارت)</label>
                 <input
                   type="number"
                   min={0}
                   required
                   value={wpkgForm.priceTomans}
                   onChange={(e) => setWpkgForm({ ...wpkgForm, priceTomans: Number(e.target.value) })}
-                  className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                  className="w-full px-3 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                 />
               </div>
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={() => setIsWpkgModalOpen(false)}
-                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 dark:bg-slate-800 rounded-xl"
+                  className="px-4 py-2 text-xs font-bold text-slate-700 dark:text-slate-300 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
                 >
                   انصراف
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingWpkg}
-                  className="px-5 py-2 text-xs font-bold text-white bg-[#0061FF] rounded-xl"
+                  className="px-5 py-2 text-xs font-bold text-white bg-[#0061FF] hover:bg-[#0052D6] rounded-xl transition-colors cursor-pointer"
                 >
                   ذخیره بسته
                 </button>
@@ -2502,11 +2534,11 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
       {/* Receipt Image Preview Modal */}
       {viewingReceiptOrder && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
           onClick={() => setViewingReceiptOrder(null)}
         >
           <div
-            className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4"
+            className="w-full max-w-lg bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-5 space-y-4 shadow-2xl my-8"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -2516,13 +2548,14 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
               <button
                 type="button"
                 onClick={() => setViewingReceiptOrder(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-700"
+                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors"
+                aria-label="بستن"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             {viewingReceiptOrder.receiptImageUrl && (
-              <div className="max-h-[60vh] overflow-auto rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-center">
+              <div className="max-h-[60vh] overflow-auto rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center">
                 <img
                   src={viewingReceiptOrder.receiptImageUrl}
                   alt="فیش واریزی"
@@ -2568,27 +2601,49 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
 
       {/* Reject Receipt Reason Modal */}
       {rejectingOrderId && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">رد فیش واریزی</h3>
-            <div>
-              <label className="block text-xs font-bold mb-1">علت رد فیش (نمایش به کاربر):</label>
-              <input
-                type="text"
-                value={rejectionReasonInput}
-                onChange={(e) => setRejectionReasonInput(e.target.value)}
-                placeholder="مثلاً مبلغ واریزی با بسته انتخاب‌شده تطابق ندارد"
-                className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
-              />
-            </div>
-            <div className="flex items-center justify-end gap-2">
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => {
+            setRejectingOrderId(null);
+            setRejectionReasonInput('');
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl my-8"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">رد فیش واریزی</h3>
               <button
                 type="button"
                 onClick={() => {
                   setRejectingOrderId(null);
                   setRejectionReasonInput('');
                 }}
-                className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 dark:bg-slate-800 rounded-xl"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors"
+                aria-label="بستن"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">علت رد فیش (نمایش به کاربر):</label>
+              <input
+                type="text"
+                value={rejectionReasonInput}
+                onChange={(e) => setRejectionReasonInput(e.target.value)}
+                placeholder="مثلاً مبلغ واریزی با بسته انتخاب‌شده تطابق ندارد"
+                className="w-full px-3.5 py-2 text-xs text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setRejectingOrderId(null);
+                  setRejectionReasonInput('');
+                }}
+                className="px-4 py-2 text-xs font-bold text-slate-700 dark:text-slate-300 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
               >
                 انصراف
               </button>
@@ -2602,7 +2657,7 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
                     rejectionReasonInput.trim() || 'رسید ارسالی نامعتبر است یا وجه واریز نشده است.'
                   )
                 }
-                className="px-4 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-500 rounded-xl"
+                className="px-4 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-500 rounded-xl transition-colors cursor-pointer"
               >
                 تایید رد فیش
               </button>

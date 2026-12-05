@@ -2291,67 +2291,74 @@ export default function App() {
       />
 
       {isAdminPassModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsAdminPassModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <KeyRound className="w-5 h-5 text-[#0061FF]" />
-                تغییر رمز عبور مدیر اصلی
+                <KeyRound className="w-5 h-5 text-[#0061FF] dark:text-blue-400" />
+                <span>تغییر رمز عبور مدیر اصلی</span>
               </h3>
               <button
                 type="button"
                 onClick={() => setIsAdminPassModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors"
+                aria-label="بستن"
               >
-                ✕
+                <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleChangeAdminPassword} className="space-y-3">
               <div>
-                <label className="block text-xs font-bold mb-1">رمز عبور فعلی</label>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">رمز عبور فعلی</label>
                 <input
                   type="password"
                   dir="ltr"
                   required
                   value={adminCurrPass}
                   onChange={(e) => setAdminCurrPass(e.target.value)}
-                  className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                  className="w-full px-3.5 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1">رمز عبور جدید</label>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">رمز عبور جدید</label>
                 <input
                   type="password"
                   dir="ltr"
                   required
                   value={adminNewPass}
                   onChange={(e) => setAdminNewPass(e.target.value)}
-                  className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                  className="w-full px-3.5 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1">تکرار رمز عبور جدید</label>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">تکرار رمز عبور جدید</label>
                 <input
                   type="password"
                   dir="ltr"
                   required
                   value={adminConfirmPass}
                   onChange={(e) => setAdminConfirmPass(e.target.value)}
-                  className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                  className="w-full px-3.5 py-2 text-xs font-mono text-slate-900 dark:text-white bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
                 />
               </div>
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={() => setIsAdminPassModalOpen(false)}
-                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 dark:bg-slate-800 rounded-xl"
+                  className="px-4 py-2 text-xs font-bold text-slate-700 dark:text-slate-300 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl transition-colors"
                 >
                   انصراف
                 </button>
                 <button
                   type="submit"
                   disabled={isChangingAdminPass}
-                  className="px-5 py-2 text-xs font-bold text-white bg-[#0061FF] hover:bg-[#0052D6] rounded-xl cursor-pointer"
+                  className="px-5 py-2 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/25 cursor-pointer"
                 >
                   {isChangingAdminPass ? 'در حال ذخیره...' : 'ذخیره رمز جدید'}
                 </button>

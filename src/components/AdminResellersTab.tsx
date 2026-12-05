@@ -660,16 +660,20 @@ export const AdminResellersTab: React.FC<AdminResellersTabProps> = ({ authToken,
 
       {/* Top-up Modal */}
       {topupTarget && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setTopupTarget(null)}
+        >
           <form
             onSubmit={handleTopupSubmit}
-            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl my-8"
           >
-            <h4 className="font-bold text-base text-slate-900 dark:text-white">
+            <h4 className="font-bold text-base text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3">
               افزایش سهمیه حجم برای «{topupTarget.username}»
             </h4>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">مقدار افزایش (GB)</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">مقدار افزایش (GB)</label>
               <input
                 type="number"
                 min="1"
@@ -677,30 +681,30 @@ export const AdminResellersTab: React.FC<AdminResellersTabProps> = ({ authToken,
                 value={topupAmountGB}
                 onChange={(e) => setTopupAmountGB(e.target.value)}
                 dir="ltr"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2.5 text-sm outline-none"
+                className="w-full rounded-xl border border-[#E6EDFF] dark:border-slate-700 bg-[#F8FAFF] dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white focus:border-[#0061FF] outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">توضیحات (اختیاری)</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">توضیحات (اختیاری)</label>
               <input
                 type="text"
                 value={topupNote}
                 onChange={(e) => setTopupNote(e.target.value)}
                 placeholder="مثال: پرداخت کارت به کارت تایید شد"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2.5 text-sm outline-none"
+                className="w-full rounded-xl border border-[#E6EDFF] dark:border-slate-700 bg-[#F8FAFF] dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white focus:border-[#0061FF] outline-none"
               />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setTopupTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition-colors cursor-pointer"
               >
                 انصراف
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer"
               >
                 افزایش حجم
               </button>
@@ -711,16 +715,20 @@ export const AdminResellersTab: React.FC<AdminResellersTabProps> = ({ authToken,
 
       {/* Edit Reseller Modal */}
       {editTarget && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setEditTarget(null)}
+        >
           <form
             onSubmit={handleEditSave}
-            className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl my-8"
           >
-            <h4 className="font-bold text-base text-slate-900 dark:text-white">
+            <h4 className="font-bold text-base text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3">
               ویرایش نماینده «{editTarget.username}»
             </h4>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 تغییر رمز عبور (در صورت خالی بودن تغییر نمی‌کند)
               </label>
               <input
@@ -729,11 +737,11 @@ export const AdminResellersTab: React.FC<AdminResellersTabProps> = ({ authToken,
                 onChange={(e) => setEditPassword(e.target.value)}
                 placeholder="رمز عبور جدید"
                 dir="ltr"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm outline-none"
+                className="w-full rounded-xl border border-[#E6EDFF] dark:border-slate-700 bg-[#F8FAFF] dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-[#0061FF] outline-none"
               />
             </div>
             <div className="space-y-2">
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">این‌باندهای مجاز</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">این‌باندهای مجاز</label>
               {availableInbounds.length > 0 && (
                 <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
                   {availableInbounds.map((inb) => {
@@ -746,7 +754,7 @@ export const AdminResellersTab: React.FC<AdminResellersTabProps> = ({ authToken,
                         className={`px-2.5 py-1 rounded-lg border text-xs cursor-pointer ${
                           checked
                             ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
-                            : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500'
+                            : 'bg-[#F8FAFF] dark:bg-slate-950 border-[#E6EDFF] dark:border-slate-800 text-slate-600 dark:text-slate-400'
                         }`}
                       >
                         #{inb.id} {inb.remark || inb.protocol}
@@ -761,20 +769,20 @@ export const AdminResellersTab: React.FC<AdminResellersTabProps> = ({ authToken,
                 onChange={(e) => setEditManualInbounds(e.target.value)}
                 placeholder="افزودن شناسه دستی با کاما (مثال: 2, 5)"
                 dir="ltr"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs outline-none"
+                className="w-full rounded-xl border border-[#E6EDFF] dark:border-slate-700 bg-[#F8FAFF] dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#0061FF] outline-none"
               />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setEditTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition-colors cursor-pointer"
               >
                 انصراف
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition-colors cursor-pointer"
               >
                 ذخیره تغییرات
               </button>
