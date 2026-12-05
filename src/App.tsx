@@ -808,13 +808,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FE] via-[#F6F9FF] to-[#EEF3FC] text-slate-900 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900 dark:text-slate-100">
       {/* AAA Glassmorphic Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-b border-slate-200/70 dark:border-slate-800/80 shadow-[0_4px_24px_-6px_rgba(15,23,42,0.06)]">
-        <div
-          className={
-            activeSection === 'support'
-              ? 'w-full flex items-center justify-between gap-3 px-3 sm:px-5 lg:px-6 py-3'
-              : 'max-w-7xl mx-auto flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3'
-          }
-        >
+        <div className="w-full flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3">
           {/* Zone 1: Hamburger Button + Brand Title + Active Section Pill */}
           <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
             <button
@@ -1190,8 +1184,8 @@ export default function App() {
         <main
           className={
             activeSection === 'support'
-              ? 'flex-1 w-full px-3 sm:px-5 lg:px-6 py-4 sm:py-5 overflow-x-hidden space-y-4'
-              : 'flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 overflow-x-hidden space-y-6'
+              ? 'flex-1 w-full px-4 sm:px-6 lg:px-8 py-4 sm:py-5 overflow-x-hidden space-y-4'
+              : 'flex-1 w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-7 overflow-x-hidden space-y-6'
           }
         >
           {/* Notification Banner */}
