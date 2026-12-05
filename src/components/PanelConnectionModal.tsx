@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Server, Lock, Globe, ShieldAlert, FileJson, CheckCircle2, AlertCircle, Loader2, Eye, EyeOff, KeyRound } from 'lucide-react';
 import { SanaeiPanelProfile } from '../types/sanaei';
 import { parseManualSanaeiJson, createDemoSanaeiProfile } from '../utils/sanaeiHelpers';
+import { authFetch } from '../utils/authFetch';
 
 interface PanelConnectionModalProps {
   isOpen: boolean;
@@ -83,7 +84,7 @@ export const PanelConnectionModal: React.FC<PanelConnectionModalProps> = ({
 
     setIsLoading(true);
     try {
-      const response = await fetch('/api/sanaei/connect', {
+      const response = await authFetch('/api/sanaei/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

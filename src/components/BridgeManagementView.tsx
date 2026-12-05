@@ -45,6 +45,11 @@ import {
   KeyRound,
   UserPlus,
   ShoppingBag,
+  Menu,
+  Settings,
+  Sun,
+  Moon,
+  LogOut,
 } from 'lucide-react';
 import {
   BridgePlan,
@@ -58,14 +63,50 @@ import {
 } from '../types/bridge';
 import { formatBytes } from '../utils/sanaeiHelpers';
 import { authFetch, getAuthToken } from '../utils/authFetch';
-import { SupportTelegramSection } from './SupportTelegramSection';
+
+export type BridgeManagementTab = 'dashboard' | 'plans' | 'users' | 'resellers' | 'wallet' | 'docs' | 'apk' | 'simulator' | 'settings';
 
 interface BridgeManagementViewProps {
   onRefreshPanel: () => void;
+  brandName?: string;
+  onBrandNameChange?: (name: string) => void;
+  requestedTab?: { tab: BridgeManagementTab; nonce: number } | null;
+  isDark?: boolean;
+  onToggleDark?: () => void;
+  onOpenChangePassword?: () => void;
+  onLogout?: () => void;
+  onOpenAddPanel?: () => void;
+  onOpenManualConnect?: () => void;
+  onOpenServersList?: () => void;
+  connectedPanelsCount?: number;
+  adminUsername?: string;
 }
 
-export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRefreshPanel }) => {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'plans' | 'users' | 'resellers' | 'wallet' | 'docs' | 'vps' | 'apk' | 'simulator'>('dashboard');
+export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
+  onRefreshPanel,
+  brandName,
+  onBrandNameChange,
+  requestedTab,
+  isDark,
+  onToggleDark,
+  onOpenChangePassword,
+  onLogout,
+  onOpenAddPanel,
+  onOpenManualConnect,
+  onOpenServersList,
+  connectedPanelsCount = 0,
+  adminUsername,
+}) => {
+  const activeBrand = (brandName || 'چشمک').trim() || 'چشمک';
+  const [activeTab, setActiveTab] = useState<BridgeManagementTab>(requestedTab?.tab || 'dashboard');
+  const [isHamburgerOpen, setIsHamburgerOpen] = useState(false);
+
+  useEffect(() => {
+    if (requestedTab?.tab) {
+      setActiveTab(requestedTab.tab);
+      setIsHamburgerOpen(false);
+    }
+  }, [requestedTab]);
   const [users, setUsers] = useState<BridgeUser[]>([]);
   const [plans, setPlans] = useState<BridgePlan[]>([]);
   const [servers, setServers] = useState<BridgeServerItem[]>([]);
@@ -134,8 +175,6 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
   })();
   const [cardToCardEnabled, setCardToCardEnabled] = useState<boolean>(savedC2C.cardToCardEnabled ?? true);
   const [bankCardNumber, setBankCardNumber] = useState<string>(savedC2C.bankCardNumber || '');
-  const [supportTelegramId, setSupportTelegramId] = useState<string>('');
-  const [supportTelegramEnabled, setSupportTelegramEnabled] = useState<boolean>(true);
   const [bankCardOwner, setBankCardOwner] = useState<string>(savedC2C.bankCardOwner || '');
   const [bankName, setBankName] = useState<string>(savedC2C.bankName || '');
   const [telegramBotToken, setTelegramBotToken] = useState<string>(savedC2C.telegramBotToken || '');
@@ -158,6 +197,9 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
 
   // Overview Stats & Onboarding Settings State
   const [overviewStats, setOverviewStats] = useState<any>(null);
+  const [brandNameInput, setBrandNameInput] = useState(activeBrand);
+  const [isSavingBrandName, setIsSavingBrandName] = useState(false);
+  const [brandNameSaveMsg, setBrandNameSaveMsg] = useState<string | null>(null);
   const [welcomeTokensInput, setWelcomeTokensInput] = useState('1000');
   const [freeTrialTrafficGBInput, setFreeTrialTrafficGBInput] = useState('1');
   const [freeTrialDaysInput, setFreeTrialDaysInput] = useState('3');
@@ -241,6 +283,10 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
         if (data.stats) {
           setOverviewStats(data.stats);
         }
+        if (data.settings?.brandName) {
+          setBrandNameInput(String(data.settings.brandName));
+          onBrandNameChange?.(String(data.settings.brandName));
+        }
         if (data.settings?.welcomeTokens !== undefined) {
           setWelcomeTokensInput(String(data.settings.welcomeTokens));
         }
@@ -255,12 +301,6 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
         }
         if (data.settings?.zibalCallbackUrl !== undefined) {
           setZibalCallbackUrl(data.settings.zibalCallbackUrl);
-        }
-        if (data.settings?.supportTelegramId !== undefined) {
-          setSupportTelegramId(data.settings.supportTelegramId || '');
-        }
-        if (data.settings?.supportTelegramEnabled !== undefined) {
-          setSupportTelegramEnabled(data.settings.supportTelegramEnabled !== false);
         }
         let localC2C: any = {};
         try {
@@ -588,6 +628,34 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
       }
     } catch (err: any) {
       setPaymentMsg(err.message || 'خطا در ذخیره تنظیمات درگاه');
+    }
+  };
+
+  const handleSaveBrandName = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanBrand = brandNameInput.trim() || 'چشمک';
+    setIsSavingBrandName(true);
+    setBrandNameSaveMsg(null);
+    try {
+      const res = await authFetch('/api/bridge/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brandName: cleanBrand }),
+      });
+      const data = await safeParseJson(res);
+      if (data && data.success) {
+        const savedBrand = data.settings?.brandName || cleanBrand;
+        setBrandNameInput(savedBrand);
+        onBrandNameChange?.(savedBrand);
+        setBrandNameSaveMsg(`نام برند پنل و اپلیکیشن به «${savedBrand}» تغییر یافت ✅`);
+        setTimeout(() => setBrandNameSaveMsg(null), 4000);
+      } else {
+        setBrandNameSaveMsg(data?.message || 'خطا در ذخیره نام برند');
+      }
+    } catch (err: any) {
+      setBrandNameSaveMsg('خطا در ذخیره نام برند: ' + err.message);
+    } finally {
+      setIsSavingBrandName(false);
     }
   };
 
@@ -1068,6 +1136,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           serverUrl: apkServerUrlInput.trim() || baseUrl,
+          brandName: brandNameInput.trim() || activeBrand,
         }),
         signal: controller.signal,
       });
@@ -1591,140 +1660,6 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
 
   return (
     <div className="space-y-6">
-      {/* Top Banner / Hero (Edaca Royal Blue & Crisp White Style) */}
-      <div className="p-6 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] relative overflow-hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 relative z-10">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#0061FF] dark:text-blue-400">
-              <span className="w-7 h-7 rounded-lg bg-[#EEF4FF] dark:bg-blue-950/60 flex items-center justify-center text-[#0061FF] dark:text-blue-400">
-                <Eye className="w-4 h-4" />
-              </span>
-              <span>پنل چشمک (Cheshmak Panel) · مدیریت یکپارچه ثنایی و پل ارتباطی اپلیکیشن</span>
-            </div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-3">
-              <span>مدیریت پیشرفته اشتراک‌ها، حجم و درگاه‌های پرداخت</span>
-              <span className="text-xs px-2.5 py-1 rounded-lg bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 border border-[#CFE0FF] dark:border-blue-800 font-mono">
-                نسخه ۴.۰
-              </span>
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
-              صدور خودکار اشتراک‌های VLESS، مدیریت هدیه خوش‌آمدگویی و ترافیک تست، اتصال امن به درگاه زیبال، فیش‌های کارت‌به‌کارت با ربات تلگرام و سوییچ لحظه‌ای این‌باندها.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 bg-[#F4F7FE] dark:bg-slate-950 p-1.5 rounded-2xl border border-[#E6EDFF] dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setActiveTab('dashboard')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'dashboard'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <PieChart className="w-4 h-4" />
-              <span>داشبورد و آمار</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('plans')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'plans'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <Sliders className="w-4 h-4" />
-              <span>پلن‌ها و هدیه</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('users')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'users'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <Users className="w-4 h-4" />
-              <span>کاربران ({users.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('resellers')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'resellers'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>نمایندگان ({resellers.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('wallet')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'wallet'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <CreditCard className="w-4 h-4" />
-              <span>کیف پول و پرداخت</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('docs')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'docs'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <BookOpen className="w-4 h-4" />
-              <span>مستندات API</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('vps')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'vps'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <Terminal className="w-4 h-4" />
-              <span>نصب VPS</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('apk')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'apk'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <Package className="w-4 h-4" />
-              <span>ساخت APK اختصاصی</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('simulator')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'simulator'
-                  ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0061FF] hover:bg-white dark:hover:bg-slate-900'
-              }`}
-            >
-              <Smartphone className="w-4 h-4" />
-              <span>شبیه‌ساز</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
       {/* TAB: DASHBOARD & CIRCULAR DONUT USAGE CHART */}
       {activeTab === 'dashboard' && (() => {
         const totalBytes = overviewStats?.totalTrafficBytes || (users.length * 10 * 1024 * 1024 * 1024) || (50 * 1024 * 1024 * 1024);
@@ -1885,7 +1820,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-4">
-                    تفکیک دقیق ترافیک دانلود، آپلود و حجم باقی‌مانده کلیه اشتراک‌های کاربران پنل چشمک
+                    تفکیک دقیق ترافیک دانلود، آپلود و حجم باقی‌مانده کلیه اشتراک‌های کاربران پنل {activeBrand}
                   </p>
                 </div>
 
@@ -2039,7 +1974,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
                       <span className="w-9 h-9 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 flex items-center justify-center">
                         <Server className="w-5 h-5" />
                       </span>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">این‌باندهای متصل به پنل چشمک ({servers.length} سرور)</h3>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">این‌باندهای متصل به پنل {activeBrand} ({servers.length} سرور)</h3>
                     </div>
                     <button
                       type="button"
@@ -2084,9 +2019,61 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
         );
       })()}
 
-      {/* TAB: PLANS MANAGEMENT & ONBOARDING SETTINGS */}
-      {activeTab === 'plans' && (
+      {/* TAB: SETTINGS (BRAND NAME & ONBOARDING/TRIAL) */}
+      {activeTab === 'settings' && (
         <div className="space-y-6">
+          {/* Section 0: White-Label Brand Name Settings */}
+          <form
+            onSubmit={handleSaveBrandName}
+            className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <span className="w-10 h-10 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    تنظیمات نام برند پنل و اپلیکیشن (White-Label)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    هر نامی اینجا ثبت کنید در هدر پنل مدیریت، صفحه ورود، و داخل اپلیکیشن (جایگزین «VPN چشمک» و تمام متن‌های چشمک) نمایش داده می‌شود.
+                  </p>
+                </div>
+              </div>
+
+              {brandNameSaveMsg && (
+                <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
+                  {brandNameSaveMsg}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
+              <div className="flex-1 space-y-1.5">
+                <label className="text-xs text-slate-700 dark:text-slate-300 font-semibold block">
+                  نام برند دلخواه شما (نمایش در پنل و صفحه اصلی اپلیکیشن):
+                </label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={brandNameInput}
+                  onChange={(e) => setBrandNameInput(e.target.value)}
+                  placeholder="مثلاً: آسمان VPN یا پارس نت"
+                  className="w-full bg-[#F8FAFF] dark:bg-slate-950 border border-[#E6EDFF] dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-900 dark:text-white focus:border-[#0061FF] focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isSavingBrandName}
+                className="px-6 py-2.5 bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-blue-500/25 flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+              >
+                {isSavingBrandName ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                <span>ذخیره نام برند</span>
+              </button>
+            </div>
+          </form>
+
           {/* Section 1: Onboarding & Free Trial Settings */}
           <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
@@ -2181,6 +2168,114 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
             </div>
           </div>
 
+          {/* Categorized Panel & Security Settings */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Section 3: Sanaei Panels & Connection Settings */}
+            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-4">
+              <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                <span className="w-10 h-10 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Server className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    مدیریت اتصال و پنل‌های ثنایی ({connectedPanelsCount})
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    افزودن سرور ثنایی جدید، اتصال دستی یا مدیریت لیست سرورهای ذخیره‌شده
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5">
+                {onOpenAddPanel && (
+                  <button
+                    type="button"
+                    onClick={onOpenAddPanel}
+                    className="px-4 py-2.5 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/20 flex items-center gap-2 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>افزودن پنل ثنایی جدید</span>
+                  </button>
+                )}
+                {onOpenManualConnect && (
+                  <button
+                    type="button"
+                    onClick={onOpenManualConnect}
+                    className="px-4 py-2.5 text-xs font-bold text-[#0061FF] dark:text-blue-300 bg-[#EEF4FF] dark:bg-slate-800 hover:bg-blue-100 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <Globe className="w-4 h-4" />
+                    <span>اتصال دستی پنل</span>
+                  </button>
+                )}
+                {onOpenServersList && (
+                  <button
+                    type="button"
+                    onClick={onOpenServersList}
+                    className="px-4 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <Server className="w-4 h-4 text-[#0061FF]" />
+                    <span>لیست سرورهای متصل ({connectedPanelsCount})</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Section 4: Appearance & Account Security Settings */}
+            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-4">
+              <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                <span className="w-10 h-10 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Shield className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    تنظیمات ظاهری و امنیتی حساب مدیر
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    حساب فعال: <span className="font-mono font-bold text-[#0061FF]">{adminUsername || 'admin'}</span> — تغییر تم، رمز عبور و خروج
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5">
+                {onToggleDark && (
+                  <button
+                    type="button"
+                    onClick={onToggleDark}
+                    className="px-4 py-2.5 text-xs font-bold text-[#0061FF] dark:text-blue-300 bg-[#EEF4FF] dark:bg-slate-800 hover:bg-blue-100 dark:hover:bg-slate-700 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-[#0061FF]" />}
+                    <span>{isDark ? 'تغییر به حالت روشن' : 'تغییر به حالت تیره'}</span>
+                  </button>
+                )}
+                {onOpenChangePassword && (
+                  <button
+                    type="button"
+                    onClick={onOpenChangePassword}
+                    className="px-4 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <KeyRound className="w-4 h-4 text-[#0061FF]" />
+                    <span>تغییر رمز عبور</span>
+                  </button>
+                )}
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="px-4 py-2.5 text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/50 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>خروج از پنل</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: PLANS MANAGEMENT */}
+      {activeTab === 'plans' && (
+        <div className="space-y-6">
           {/* Section 2: Plans Catalog Management */}
           <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
@@ -2415,181 +2510,106 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
               </button>
             </div>
           </div>
-        </div>
-      )}
 
-      {/* TAB 0: VPS INSTALLATION & GITHUB GUIDE */}
-      {activeTab === 'vps' && (
-        <div className="space-y-6">
-          {/* Main One-Line Installer Card */}
-          <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-sky-950/50 border border-sky-500/40 rounded-2xl p-6 sm:p-8 space-y-5 shadow-xl">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
-              <div>
-                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400 mb-1">
-                  <Terminal className="w-4 h-4" />
-                  <span>دستور نصب مستقیم (فوری و ۱۰۰٪ تست‌شده بدون نیاز به گیت‌هاب)</span>
+          {/* Categorized Panel & Security Settings */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Section 3: Sanaei Panels & Connection Settings */}
+            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-4">
+              <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                <span className="w-10 h-10 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Server className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    مدیریت اتصال و پنل‌های ثنایی ({connectedPanelsCount})
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    افزودن سرور ثنایی جدید، اتصال دستی یا مدیریت لیست سرورهای ذخیره‌شده
+                  </p>
                 </div>
-                <h2 className="text-lg sm:text-xl font-bold text-white">
-                  نصب سریع و خودکار روی سرور مجازی لینوکس (VPS)
-                </h2>
-                <p className="text-xs text-slate-300 mt-1">
-                  کافیست دستور زیر را کپی کرده و در ترمینال سرور مجازی خود Paste کنید. کلیه پیش‌نیازها، پکیج‌ها، بیلد و سرویس systemd مستقیماً روی سرور شما نصب می‌شود:
-                </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  copyToClipboard(
-                    `bash <(curl -Ls ${baseUrl}/install.sh)`,
-                    'vps_direct'
-                  )
-                }
-                className="px-5 py-3 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-xl shadow-lg shadow-emerald-600/30 transition-all flex items-center gap-2 whitespace-nowrap shrink-0"
-              >
-                {copiedSection === 'vps_direct' ? (
-                  <>
-                    <Check className="w-4 h-4 text-emerald-200" />
-                    دستور مستقیم کپی شد!
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4" />
-                    کپی دستور نصب مستقیم
-                  </>
+              <div className="flex flex-wrap gap-2.5">
+                {onOpenAddPanel && (
+                  <button
+                    type="button"
+                    onClick={onOpenAddPanel}
+                    className="px-4 py-2.5 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/20 flex items-center gap-2 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>افزودن پنل ثنایی جدید</span>
+                  </button>
                 )}
-              </button>
-            </div>
-
-            {/* Direct Command Display Box */}
-            <div className="relative">
-              <div
-                dir="ltr"
-                className="p-4 sm:p-5 bg-black/90 border border-emerald-500/30 rounded-xl font-mono text-xs sm:text-sm text-emerald-400 flex items-center justify-between gap-4 overflow-x-auto select-all"
-              >
-                <span>bash &lt;(curl -Ls {baseUrl}/install.sh)</span>
+                {onOpenManualConnect && (
+                  <button
+                    type="button"
+                    onClick={onOpenManualConnect}
+                    className="px-4 py-2.5 text-xs font-bold text-[#0061FF] dark:text-blue-300 bg-[#EEF4FF] dark:bg-slate-800 hover:bg-blue-100 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <Globe className="w-4 h-4" />
+                    <span>اتصال دستی پنل</span>
+                  </button>
+                )}
+                {onOpenServersList && (
+                  <button
+                    type="button"
+                    onClick={onOpenServersList}
+                    className="px-4 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <Server className="w-4 h-4 text-[#0061FF]" />
+                    <span>لیست سرورهای متصل ({connectedPanelsCount})</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Note about 404 and GitHub */}
-            <div className="p-4 bg-amber-500/10 border border-amber-500/20 rounded-xl text-xs text-amber-200 leading-relaxed space-y-1">
-              <div className="font-bold flex items-center gap-1.5 text-amber-400">
-                <AlertCircle className="w-4 h-4" />
-                <span>دلیل خطای ۴۰۴ در گیت‌هاب چه بود؟</span>
-              </div>
-              <p>
-                اگر هنوز ریپازیتوری <code className="font-mono bg-black/40 px-1.5 py-0.5 rounded text-white">disslove1993/panel</code> را در حساب گیت‌هاب خود نساخته باشید یا فایل‌ها به آن پوش (Push) نشده باشند، گیت‌هاب خطای <code className="font-mono text-rose-300">404 Not Found</code> می‌دهد. با اجرای <strong>دستور مستقیم بالا</strong>، برنامه مستقیماً از همین محیط فعال بدون نیاز به هیچ پیش‌نیازی روی سرورتان نصب و اجرا می‌شود.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 pt-2">
-              <span className="px-2.5 py-1 bg-slate-800 rounded-md">Ubuntu 20.04+ / 22.04 / 24.04</span>
-              <span className="px-2.5 py-1 bg-slate-800 rounded-md">Debian 11 / 12</span>
-              <span className="px-2.5 py-1 bg-slate-800 rounded-md">CentOS 8+ / AlmaLinux / Rocky</span>
-            </div>
-          </div>
-
-          {/* 3 Steps Guide: GitHub to VPS */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {/* Step 1 */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-slate-100">
-                <span className="w-6 h-6 rounded-full bg-sky-500/20 text-sky-500 flex items-center justify-center text-xs">
-                  ۱
+            {/* Section 4: Appearance & Account Security Settings */}
+            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-4">
+              <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                <span className="w-10 h-10 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Shield className="w-5 h-5" />
                 </span>
-                <span>آپلود پروژه به ریپازیتوری panel</span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                در ریپازیتوری <code className="text-sky-500 font-mono">disslove1993/panel</code> گیت‌هاب خود، دستورات زیر را برای ارسال کدهای این پنل اجرا کنید:
-              </p>
-              <div className="p-3 bg-slate-950 text-slate-200 rounded-lg font-mono text-[11px] space-y-1 select-all" dir="ltr">
-                <div>git init</div>
-                <div>git add .</div>
-                <div>git commit -m "Initial commit"</div>
-                <div>git branch -M main</div>
-                <div>git remote add origin https://github.com/disslove1993/panel.git</div>
-                <div>git push -u origin main</div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  copyToClipboard(
-                    'git init && git add . && git commit -m "Initial commit" && git branch -M main && git remote add origin https://github.com/disslove1993/panel.git && git push -u origin main',
-                    'git_cmds'
-                  )
-                }
-                className="text-xs text-sky-500 hover:underline flex items-center gap-1 pt-1"
-              >
-                <Copy className="w-3 h-3" />
-                {copiedSection === 'git_cmds' ? 'کپی شد' : 'کپی دستورات گیت'}
-              </button>
-            </div>
-
-            {/* Step 2 */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-slate-100">
-                <span className="w-6 h-6 rounded-full bg-sky-500/20 text-sky-500 flex items-center justify-center text-xs">
-                  ۲
-                </span>
-                <span>اجرای اسکریپت در سرور لینوکس</span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                با نرم‌افزار Putty یا ترمینال به سرور مجازی (VPS) متصل شده و دستور یک‌خطی نصب را وارد کنید:
-              </p>
-              <div className="p-3 bg-slate-950 text-emerald-400 rounded-lg font-mono text-[11px] leading-relaxed select-all" dir="ltr">
-                bash &lt;(curl -Ls https://raw.githubusercontent.com/disslove1993/panel/main/install.sh)
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                اسکریپت به صورت خودکار بیلد کرده و سرویس پس‌زمینه را با systemd همیشه روشن نگه می‌دارد.
-              </p>
-            </div>
-
-            {/* Step 3 */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-slate-100">
-                <span className="w-6 h-6 rounded-full bg-sky-500/20 text-sky-500 flex items-center justify-center text-xs">
-                  ۳
-                </span>
-                <span>اتصال دامنه و SSL رایگان</span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                یک رکورد A به آی‌پی سرور برای دامنه‌تان (مثلاً <code className="text-sky-500 font-mono">api.yourdomain.com</code>) بسازید، سپس در سرور تایپ کنید:
-              </p>
-              <div className="p-3 bg-slate-950 text-amber-300 rounded-lg font-mono text-[11px] select-all" dir="ltr">
-                sanaei-bridge
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                گزینه ۷ را انتخاب کنید؛ اسکریپت Nginx را کانفیگ کرده و گواهی رایگان Let&apos;s Encrypt را برای دامنه صادر می‌کند!
-              </p>
-            </div>
-          </div>
-
-          {/* Service Management Commands */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-sky-500" />
-              دستورات پرکاربرد مدیریت پنل در سرور مجازی (CLI Commands)
-            </h3>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-                <div className="text-slate-400 mb-1 font-sans">منوی تعاملی مدیریت:</div>
-                <div className="text-sky-500 font-bold" dir="ltr">sanaei-bridge</div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    تنظیمات ظاهری و امنیتی حساب مدیر
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    حساب فعال: <span className="font-mono font-bold text-[#0061FF]">{adminUsername || 'admin'}</span> — تغییر تم، رمز عبور و خروج
+                  </p>
+                </div>
               </div>
 
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-                <div className="text-slate-400 mb-1 font-sans">راه‌اندازی مجدد سرویس:</div>
-                <div className="text-emerald-500 font-bold" dir="ltr">systemctl restart sanaei-bridge</div>
-              </div>
-
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-                <div className="text-slate-400 mb-1 font-sans">مشاهده لاگ‌های زنده:</div>
-                <div className="text-amber-500 font-bold" dir="ltr">journalctl -u sanaei-bridge -f</div>
-              </div>
-
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-                <div className="text-slate-400 mb-1 font-sans">بررسی وضعیت فعالیت:</div>
-                <div className="text-purple-500 font-bold" dir="ltr">systemctl status sanaei-bridge</div>
+              <div className="flex flex-wrap gap-2.5">
+                {onToggleDark && (
+                  <button
+                    type="button"
+                    onClick={onToggleDark}
+                    className="px-4 py-2.5 text-xs font-bold text-[#0061FF] dark:text-blue-300 bg-[#EEF4FF] dark:bg-slate-800 hover:bg-blue-100 dark:hover:bg-slate-700 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-[#0061FF]" />}
+                    <span>{isDark ? 'تغییر به حالت روشن' : 'تغییر به حالت تیره'}</span>
+                  </button>
+                )}
+                {onOpenChangePassword && (
+                  <button
+                    type="button"
+                    onClick={onOpenChangePassword}
+                    className="px-4 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <KeyRound className="w-4 h-4 text-[#0061FF]" />
+                    <span>تغییر رمز عبور</span>
+                  </button>
+                )}
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="px-4 py-2.5 text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/50 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>خروج از پنل</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -2734,11 +2754,25 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
               </div>
             )}
 
-            {/* Server URL Injection Field */}
+            {/* Server URL & Brand Name Injection Fields */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
-              <div className="lg:col-span-7 space-y-1.5">
+              <div className="lg:col-span-4 space-y-1.5">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                  آدرس سرور پل ارتباطی جهت تزریق در اپلیکیشن (<code className="font-mono text-[#0061FF]">bridge_server_url</code>):
+                  نام برند اختصاصی اپلیکیشن (<code className="font-mono text-[#0061FF]">brand_name</code>):
+                </label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={brandNameInput}
+                  onChange={(e) => setBrandNameInput(e.target.value)}
+                  placeholder="مثلاً: آسمان VPN"
+                  className="w-full px-4 py-3 bg-[#F4F7FE] dark:bg-slate-950 border border-[#DCE6FF] dark:border-slate-800 rounded-xl text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0061FF]"
+                />
+              </div>
+
+              <div className="lg:col-span-4 space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                  آدرس سرور پل ارتباطی (<code className="font-mono text-[#0061FF]">bridge_server_url</code>):
                 </label>
                 <input
                   type="text"
@@ -2750,7 +2784,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
                 />
               </div>
 
-              <div className="lg:col-span-5 flex flex-wrap gap-3">
+              <div className="lg:col-span-4 flex flex-wrap gap-3">
                 <button
                   type="button"
                   disabled={isBuildingApk}
@@ -2952,7 +2986,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                   <BookOpen className="w-5 h-5 text-sky-500" />
-                  <span>مستندات و راهنمای اتصال API پنل چشمک</span>
+                  <span>مستندات و راهنمای اتصال API پنل {activeBrand}</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                   مرجع کامل متدهای ارتباطی جهت ثبت‌نام، صدور کانفیگ VLESS، سوییچ بین این‌باندها و درگاه‌های پرداخت
@@ -3605,32 +3639,6 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
       {/* TAB 5: WALLET & GIFT CODES */}
       {activeTab === 'wallet' && (
         <div className="space-y-6">
-          {/* پشتیبانی تلگرام */}
-          <SupportTelegramSection
-            initialSupportId={supportTelegramId}
-            initialEnabled={supportTelegramEnabled}
-            onSave={async ({ supportTelegramId: newId, supportTelegramEnabled: newEnabled }) => {
-              try {
-                const res = await authFetch('/api/bridge/admin/settings', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    supportTelegramId: newId,
-                    supportTelegramEnabled: newEnabled,
-                  }),
-                });
-                const data = await res.json();
-                if (data?.success) {
-                  setSupportTelegramId(newId);
-                  setSupportTelegramEnabled(newEnabled);
-                  return { success: true, message: 'آیدی پشتیبانی تلگرام در سرور ذخیره شد.' };
-                }
-                return { success: false, message: data?.message || 'ذخیره در سرور انجام نشد.' };
-              } catch (err: any) {
-                return { success: false, message: err?.message || 'خطا در ارتباط با سرور' };
-              }
-            }}
-          />
           {/* Top Wallet Summary Cards - Edaca Style */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="p-5 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl shadow-sm shadow-blue-500/5 space-y-3">
@@ -4302,6 +4310,11 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
                           <td className="p-3">
                             <div className="font-bold text-slate-900 dark:text-slate-100">{order.userName || 'کاربر'}</div>
                             <div className="text-[11px] text-slate-400 font-mono" dir="ltr">{order.userEmail}</div>
+                            {order.resellerBrandName && (
+                              <div className="text-[10px] text-sky-400 mt-0.5 font-bold">
+                                نماینده: {order.resellerBrandName} ({order.resellerCode})
+                              </div>
+                            )}
                             {order.userNotes && (
                               <div className="text-[10px] text-purple-400 mt-1">یادداشت: {order.userNotes}</div>
                             )}
@@ -4697,7 +4710,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-3">
                               <span>کاربران: <strong className="font-mono text-slate-800 dark:text-slate-200">{r.usersCount}</strong></span>
                               <span>اشتراک فعال: <strong className="font-mono text-emerald-600">{r.activeSubscriptionsCount}</strong></span>
-                              <span>نرخ هر GB: <strong className="font-mono">{r.pricePerGBTomans.toLocaleString('fa-IR')} ت</strong></span>
+                              <span>نرخ هر GB: <strong className="font-mono">{(r.pricePerGBTomans ?? 0).toLocaleString('fa-IR')} ت</strong></span>
                               <span>
                                 سرورها:{' '}
                                 <strong className="font-mono text-[#0061FF]">
@@ -4846,7 +4859,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
                             <div className="text-[11px] font-mono text-slate-400">@{ord.resellerUsername}</div>
                           </td>
                           <td className="py-2.5 px-3 font-mono font-bold text-[#0061FF]">{ord.trafficGB} GB</td>
-                          <td className="py-2.5 px-3 font-mono">{ord.amountTomans.toLocaleString('fa-IR')} ت</td>
+                          <td className="py-2.5 px-3 font-mono">{(ord.amountTomans ?? 0).toLocaleString('fa-IR')} ت</td>
                           <td className="py-2.5 px-3 text-slate-500">{ord.paymentRef || '—'}</td>
                           <td className="py-2.5 px-3 font-bold">
                             {ord.status === 'pending' && <span className="text-amber-600">در انتظار تایید</span>}

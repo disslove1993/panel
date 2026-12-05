@@ -14,11 +14,13 @@ import {
   Layers,
   Loader2,
   LogOut,
+  Menu,
   Moon,
-  MessageCircle,
   Plus,
   RefreshCw,
+  Send,
   Server,
+  Settings,
   Shield,
   ShoppingBag,
   Smartphone,
@@ -27,13 +29,17 @@ import {
   Trash2,
   Upload,
   Users,
+  Wallet,
+  X,
   XCircle,
   Zap,
 } from 'lucide-react';
 import {
+  BridgeCardTransferOrder,
   BridgePlan,
   BridgeServerItem,
   BridgeUser,
+  BridgeWalletPackage,
   PanelAuthSession,
   PublicResellerAccount,
   ResellerQuotaLog,
@@ -42,7 +48,6 @@ import {
 } from '../types/bridge';
 import { formatBytes } from '../utils/sanaeiHelpers';
 import { authFetch, getAuthToken } from '../utils/authFetch';
-import { normalizeTelegramId } from './SupportTelegramSection';
 
 interface ResellerPortalViewProps {
   session: PanelAuthSession;
@@ -51,7 +56,7 @@ interface ResellerPortalViewProps {
   onLogout: () => void;
 }
 
-type ResellerTab = 'dashboard' | 'apk' | 'quota' | 'plans' | 'users' | 'support' | 'security';
+type ResellerTab = 'dashboard' | 'apk' | 'quota' | 'card-payment' | 'plans' | 'users' | 'settings' | 'security';
 
 export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
   session,
@@ -60,13 +65,7 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
   onLogout,
 }) => {
   const [activeTab, setActiveTab] = useState<ResellerTab>('dashboard');
-  const [supportIdInput, setSupportIdInput] = useState<string>('');
-  const [supportInfo, setSupportInfo] = useState<{
-    supportTelegramId: string;
-    supportTelegramLink: string;
-    supportTelegramSource: string;
-  }>({ supportTelegramId: '', supportTelegramLink: '', supportTelegramSource: 'none' });
-  const [isSavingSupport, setIsSavingSupport] = useState(false);
+  const [isHamburgerOpen, setIsHamburgerOpen] = useState(false);
   const [reseller, setReseller] = useState<PublicResellerAccount | null>(null);
   const [users, setUsers] = useState<BridgeUser[]>([]);
   const [plans, setPlans] = useState<BridgePlan[]>([]);
@@ -104,6 +103,8 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [brandNameInput, setBrandNameInput] = useState<string>(session.brandName || '');
+  const [isSavingBrand, setIsSavingBrand] = useState(false);
 
   // Quota Purchase State
   const [selectedPackId, setSelectedPackId] = useState<string>('');
@@ -151,6 +152,37 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
   const terminalRef = useRef<HTMLDivElement | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
 
+  // Reseller Card-to-Card, Wallet Packages & Receipts State
+  const [walletPackages, setWalletPackages] = useState<BridgeWalletPackage[]>([]);
+  const [cardOrders, setCardOrders] = useState<BridgeCardTransferOrder[]>([]);
+  const [c2cEnabled, setC2cEnabled] = useState<boolean>(true);
+  const [c2cCardNumber, setC2cCardNumber] = useState<string>('');
+  const [c2cCardOwner, setC2cCardOwner] = useState<string>('');
+  const [c2cBankName, setC2cBankName] = useState<string>('');
+  const [tgBotTokenInput, setTgBotTokenInput] = useState<string>('');
+  const [tgChatIdInput, setTgChatIdInput] = useState<string>('');
+  const [tgBotConfigured, setTgBotConfigured] = useState<boolean>(false);
+  const [isSavingC2C, setIsSavingC2C] = useState<boolean>(false);
+  const [isTestingTg, setIsTestingTg] = useState<boolean>(false);
+  const [tgTestMsg, setTgTestMsg] = useState<string | null>(null);
+
+  const [isWpkgModalOpen, setIsWpkgModalOpen] = useState<boolean>(false);
+  const [editingWpkg, setEditingWpkg] = useState<BridgeWalletPackage | null>(null);
+  const [wpkgForm, setWpkgForm] = useState({
+    id: '',
+    title: '',
+    tokens: 500,
+    bonusTokens: 50,
+    priceTomans: 50000,
+    isPopular: false,
+  });
+  const [isSavingWpkg, setIsSavingWpkg] = useState<boolean>(false);
+
+  const [viewingReceiptOrder, setViewingReceiptOrder] = useState<BridgeCardTransferOrder | null>(null);
+  const [rejectingOrderId, setRejectingOrderId] = useState<string | null>(null);
+  const [rejectionReasonInput, setRejectionReasonInput] = useState<string>('');
+  const [reviewingOrderId, setReviewingOrderId] = useState<string | null>(null);
+
   // Password Change State
   const [currPass, setCurrPass] = useState('');
   const [newPass, setNewPass] = useState('');
@@ -168,6 +200,36 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
     setTimeout(() => setCopiedId((p) => (p === id ? null : p)), 2000);
   };
 
+  const handleSaveBrandName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = brandNameInput.trim();
+    if (!clean) {
+      showToast('لطفاً نام برند پنل و اپلیکیشن خود را وارد کنید.', 'error');
+      return;
+    }
+    setIsSavingBrand(true);
+    try {
+      const res = await authFetch('/api/reseller/branding', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brandName: clean }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        if (data.reseller) setReseller(data.reseller);
+        setBrandNameInput(data.brandName || clean);
+        document.title = `پنل ${data.brandName || clean} | مدیریت نمایندگی`;
+        showToast(data.message || `نام برند به «${clean}» تغییر یافت.`);
+      } else {
+        showToast(data?.message || 'خطا در ذخیره نام برند', 'error');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'خطا در ذخیره نام برند', 'error');
+    } finally {
+      setIsSavingBrand(false);
+    }
+  };
+
   const fetchOverview = async () => {
     setIsLoading(true);
     try {
@@ -175,23 +237,28 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
       const data = await res.json();
       if (data?.success) {
         setReseller(data.reseller);
+        if (data.reseller?.brandName) {
+          setBrandNameInput(data.reseller.brandName);
+        }
         setUsers(data.users || []);
         setPlans(data.plans || []);
+        setWalletPackages(data.walletPackages || []);
+        setCardOrders(data.cardOrders || []);
         setServers(data.servers || []);
         setQuotaPackages(data.quotaPackages || []);
         setOrders(data.orders || []);
         setLogs(data.logs || []);
         if (data.paymentInfo) setPaymentInfo(data.paymentInfo);
+        if (data.resellerPaymentSettings) {
+          setC2cEnabled(data.resellerPaymentSettings.cardToCardEnabled ?? true);
+          setC2cCardNumber(data.resellerPaymentSettings.bankCardNumber || '');
+          setC2cCardOwner(data.resellerPaymentSettings.bankCardOwner || '');
+          setC2cBankName(data.resellerPaymentSettings.bankName || '');
+          setTgChatIdInput(data.resellerPaymentSettings.telegramAdminChatId || '');
+          setTgBotConfigured(Boolean(data.resellerPaymentSettings.telegramBotConfigured));
+        }
         if (data.apkStatus) setApkStatus(data.apkStatus);
         if (data.mainPanelStatus) setMainPanelStatus(data.mainPanelStatus);
-        if (data.supportContact) {
-          setSupportInfo({
-            supportTelegramId: data.supportContact.supportTelegramId || '',
-            supportTelegramLink: data.supportContact.supportTelegramLink || '',
-            supportTelegramSource: data.supportContact.supportTelegramSource || 'none',
-          });
-          setSupportIdInput(data.reseller?.supportTelegramId || '');
-        }
         if (!selectedPackId && Array.isArray(data.quotaPackages) && data.quotaPackages.length > 0) {
           setSelectedPackId(data.quotaPackages[0].id);
         }
@@ -319,6 +386,7 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           serverUrl: apkServerUrl.trim() || window.location.origin,
+          brandName: brandNameInput.trim() || reseller?.brandName || session.brandName,
         }),
       });
       const data = await res.json();
@@ -488,6 +556,161 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
     } catch {}
   };
 
+  const handleSaveResellerPaymentSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingC2C(true);
+    setTgTestMsg(null);
+    try {
+      const res = await authFetch('/api/reseller/payment-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cardToCardEnabled: c2cEnabled,
+          bankCardNumber: c2cCardNumber.trim(),
+          bankCardOwner: c2cCardOwner.trim(),
+          bankName: c2cBankName.trim(),
+          ...(tgBotTokenInput.trim() ? { telegramBotToken: tgBotTokenInput.trim() } : {}),
+          telegramAdminChatId: tgChatIdInput.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        showToast(data.message || 'تنظیمات کارت به کارت ذخیره شد.');
+        if (data.reseller) setReseller(data.reseller);
+        if (data.resellerPaymentSettings) {
+          setTgBotConfigured(Boolean(data.resellerPaymentSettings.telegramBotConfigured));
+        }
+        setTgBotTokenInput('');
+      } else {
+        showToast(data?.message || 'خطا در ذخیره تنظیمات پرداخت', 'error');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'خطا در ذخیره تنظیمات پرداخت', 'error');
+    } finally {
+      setIsSavingC2C(false);
+    }
+  };
+
+  const handleTestResellerTelegram = async () => {
+    setIsTestingTg(true);
+    setTgTestMsg(null);
+    try {
+      const res = await authFetch('/api/reseller/telegram/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(tgBotTokenInput.trim() ? { telegramBotToken: tgBotTokenInput.trim() } : {}),
+          telegramAdminChatId: tgChatIdInput.trim(),
+          bankCardNumber: c2cCardNumber.trim(),
+          bankCardOwner: c2cCardOwner.trim(),
+          bankName: c2cBankName.trim(),
+          cardToCardEnabled: c2cEnabled,
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        setTgBotConfigured(true);
+        setTgBotTokenInput('');
+        setTgTestMsg(data.message);
+        showToast(data.message);
+      } else {
+        setTgTestMsg(data?.message || 'تست تلگرام ناموفق بود.');
+        showToast(data?.message || 'تست تلگرام ناموفق بود.', 'error');
+      }
+    } catch (err: any) {
+      setTgTestMsg(err?.message || 'خطا در تست ربات تلگرام');
+      showToast(err?.message || 'خطا در تست ربات تلگرام', 'error');
+    } finally {
+      setIsTestingTg(false);
+    }
+  };
+
+  const handleSaveWalletPackages = async (nextPackages: BridgeWalletPackage[]) => {
+    setIsSavingWpkg(true);
+    try {
+      const res = await authFetch('/api/reseller/wallet-packages/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packages: nextPackages }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        setWalletPackages(data.walletPackages || nextPackages);
+        showToast(data.message || 'بسته‌های شارژ توکن ذخیره شدند.');
+      } else {
+        showToast(data?.message || 'خطا در ذخیره بسته‌های توکن', 'error');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'خطا در ذخیره بسته‌های توکن', 'error');
+    } finally {
+      setIsSavingWpkg(false);
+    }
+  };
+
+  const handleWpkgModalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!wpkgForm.title.trim()) return;
+    const item: BridgeWalletPackage = {
+      id: editingWpkg?.id || `${reseller?.id || 'r'}_wpkg_${Date.now()}`,
+      title: wpkgForm.title.trim(),
+      tokens: Math.max(1, Math.round(Number(wpkgForm.tokens) || 100)),
+      bonusTokens: Math.max(0, Math.round(Number(wpkgForm.bonusTokens) || 0)),
+      priceTomans: Math.max(0, Math.round(Number(wpkgForm.priceTomans) || 0)),
+      isPopular: Boolean(wpkgForm.isPopular),
+    };
+    const nextList = editingWpkg
+      ? walletPackages.map((p) => (p.id === editingWpkg.id ? item : p))
+      : [...walletPackages, item];
+    await handleSaveWalletPackages(nextList);
+    setIsWpkgModalOpen(false);
+    setEditingWpkg(null);
+  };
+
+  const handleReviewCardOrder = async (orderId: string, action: 'approve' | 'reject', reason?: string) => {
+    setReviewingOrderId(orderId);
+    try {
+      const res = await authFetch('/api/reseller/card-transfer/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId,
+          action,
+          ...(reason ? { rejectionReason: reason } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        showToast(data.message || 'وضعیت فیش بروزرسانی شد.');
+        if (Array.isArray(data.cardOrders)) {
+          setCardOrders(data.cardOrders);
+        }
+        setRejectingOrderId(null);
+        setRejectionReasonInput('');
+        fetchOverview();
+      } else {
+        showToast(data?.message || 'خطا در بررسی فیش واریزی', 'error');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'خطا در ارتباط با سرور', 'error');
+    } finally {
+      setReviewingOrderId(null);
+    }
+  };
+
+  const handleResendOrderToTelegram = async (orderId: string) => {
+    try {
+      const res = await authFetch('/api/reseller/card-transfer/resend-telegram', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId }),
+      });
+      const data = await res.json();
+      showToast(data?.message || (data?.success ? 'ارسال شد.' : 'خطا در ارسال'), data?.success ? 'success' : 'error');
+    } catch (err: any) {
+      showToast(err?.message || 'خطا در ارسال به تلگرام', 'error');
+    }
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPass.length < 4) {
@@ -525,6 +748,7 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
   const quotaUsed = reseller?.quotaUsedGB || 0;
   const quotaRem = reseller?.quotaRemainingGB || 0;
   const quotaPercent = quotaTotal > 0 ? Math.min(100, Math.round((quotaUsed / quotaTotal) * 100)) : 0;
+  const pendingCardOrdersCount = cardOrders.filter((o) => o.status === 'pending').length;
 
   const filteredUsers = users.filter((u) => {
     const q = userSearch.trim().toLowerCase();
@@ -537,47 +761,120 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
   return (
     <div className="min-h-screen flex flex-col bg-[#F4F7FE] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Top Bar Contract (3 zones) */}
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-6 px-6 py-3.5 bg-white dark:bg-slate-900 border-b border-[#E6EDFF] dark:border-slate-800 shadow-[0_2px_15px_-3px_rgba(0,97,255,0.05)]">
-        <div className="flex items-center gap-2.5 text-base sm:text-lg font-black text-[#0061FF] dark:text-blue-400 whitespace-nowrap shrink-0">
-          <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] flex items-center justify-center text-white shadow-md shadow-blue-500/25">
-            <Eye className="w-5 h-5" />
-          </span>
-          <span>پنل نمایندگی · {reseller?.brandName || session.brandName || session.displayName}</span>
-        </div>
-
-        <nav className="hidden lg:flex items-center gap-5 text-xs font-bold text-slate-600 dark:text-slate-400">
-          {[
-            { id: 'dashboard', label: 'داشبورد و سرورها' },
-            { id: 'apk', label: 'ساخت APK اختصاصی' },
-            { id: 'quota', label: 'خرید حجم' },
-            { id: 'plans', label: 'پلن‌های اپلیکیشن' },
-            { id: 'users', label: 'کاربران من' },
-            { id: 'support', label: 'پشتیبانی تلگرام' },
-          ].map((item) => (
+      <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-[#E6EDFF] dark:border-slate-800 shadow-[0_2px_15px_-3px_rgba(0,97,255,0.05)]">
+        <div className="flex items-center justify-between gap-4 px-6 py-3.5">
+          <div className="flex items-center gap-3">
             <button
-              key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id as ResellerTab)}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === item.id
-                  ? 'text-[#0061FF] dark:text-blue-400 underline underline-offset-8 decoration-2 decoration-[#0061FF]'
-                  : 'hover:text-[#0061FF] dark:hover:text-blue-400'
+              onClick={() => setIsHamburgerOpen((prev) => !prev)}
+              className="px-3 py-2 text-xs font-bold rounded-xl bg-[#EEF4FF] dark:bg-slate-800 text-[#0061FF] dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-slate-700 flex items-center gap-2 cursor-pointer"
+              aria-expanded={isHamburgerOpen}
+              aria-label="باز کردن منوی گزینه‌ها"
+            >
+              {isHamburgerOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              <span className="hidden sm:inline">منو</span>
+            </button>
+            <div className="flex items-center gap-2.5 text-base sm:text-lg font-black text-[#0061FF] dark:text-blue-400 whitespace-nowrap shrink-0">
+              <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] flex items-center justify-center text-white shadow-md shadow-blue-500/25">
+                <Eye className="w-5 h-5" />
+              </span>
+              <span>پنل نمایندگی · {reseller?.brandName || session.brandName || session.displayName}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('settings');
+                setIsHamburgerOpen(false);
+              }}
+              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'settings'
+                  ? 'bg-[#0061FF] text-white shadow-md shadow-blue-500/20'
+                  : 'bg-[#EEF4FF] dark:bg-slate-800 text-[#0061FF] dark:text-blue-300 hover:bg-blue-100'
               }`}
             >
-              {item.label}
+              <Settings className="w-4 h-4" />
+              <span>تنظیمات</span>
             </button>
-          ))}
-        </nav>
-
-        <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('quota')}
-            className="px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/20 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            + خرید حجم ({quotaRem} GB مانده)
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('quota');
+                setIsHamburgerOpen(false);
+              }}
+              className="px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/20 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              + خرید حجم ({quotaRem} GB مانده)
+            </button>
+          </div>
         </div>
+
+        {isHamburgerOpen && (
+          <div className="fixed inset-0 z-50 flex">
+            <div
+              className="fixed inset-0 bg-black/40 backdrop-blur-[1px]"
+              onClick={() => setIsHamburgerOpen(false)}
+            />
+            <div className="relative mr-0 ml-auto w-80 sm:w-[400px] max-w-[90vw] h-full bg-white dark:bg-slate-900 border-l border-[#E6EDFF] dark:border-slate-800 shadow-2xl p-5 flex flex-col gap-5 overflow-y-auto z-10">
+              <div className="flex items-center justify-between border-b border-[#E6EDFF] dark:border-slate-800 pb-4">
+                <div className="flex items-center gap-2 text-base font-black text-[#0061FF] dark:text-blue-400">
+                  <Eye className="w-5 h-5" />
+                  <span>منوی نمایندگی</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsHamburgerOpen(false)}
+                  className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                {[
+                  { id: 'dashboard', label: 'داشبورد و لیست سرورها', icon: Server },
+                  { id: 'apk', label: 'ساخت اپ اختصاصی (APK)', icon: Smartphone },
+                  { id: 'quota', label: 'خرید حجم و سوابق', icon: ShoppingBag },
+                  {
+                    id: 'card-payment',
+                    label:
+                      pendingCardOrdersCount > 0
+                        ? `کارت به کارت و فیش (${pendingCardOrdersCount})`
+                        : 'کارت به کارت و شارژ توکن',
+                    icon: CreditCard,
+                  },
+                  { id: 'plans', label: 'پلن‌های فروش اپلیکیشن', icon: Layers },
+                  { id: 'users', label: `کاربران و صدور اشتراک (${users.length})`, icon: Users },
+                  { id: 'settings', label: 'تنظیمات', icon: Settings },
+                  { id: 'security', label: 'تغییر رمز عبور', icon: KeyRound },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.id as ResellerTab);
+                        setIsHamburgerOpen(false);
+                      }}
+                      className={`w-full px-3.5 py-2.5 text-xs font-bold rounded-xl flex items-center gap-2.5 transition-all text-right cursor-pointer ${
+                        isActive
+                          ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/20'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-[#EEF4FF] dark:hover:bg-slate-800 hover:text-[#0061FF]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
       <div className="flex-1 flex flex-col lg:flex-row">
@@ -610,9 +907,17 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
                 { id: 'dashboard', label: 'داشبورد و لیست سرورها', icon: Server },
                 { id: 'apk', label: 'ساخت اپ اختصاصی (APK)', icon: Smartphone },
                 { id: 'quota', label: 'خرید حجم و سوابق', icon: ShoppingBag },
+                {
+                  id: 'card-payment',
+                  label:
+                    pendingCardOrdersCount > 0
+                      ? `کارت به کارت و فیش (${pendingCardOrdersCount})`
+                      : 'کارت به کارت و شارژ توکن',
+                  icon: CreditCard,
+                },
                 { id: 'plans', label: 'پلن‌های فروش اپلیکیشن', icon: Layers },
                 { id: 'users', label: `کاربران و صدور اشتراک (${users.length})`, icon: Users },
-                { id: 'support', label: 'پشتیبانی تلگرام', icon: MessageCircle },
+                { id: 'settings', label: 'تنظیمات', icon: Settings },
                 { id: 'security', label: 'تغییر رمز عبور', icon: KeyRound },
               ].map((item) => {
                 const Icon = item.icon;
@@ -946,7 +1251,18 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
 
                   {/* Step 2: Config Preview */}
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
-                    <div className="text-xs font-bold text-slate-800 dark:text-slate-200">۲. آدرس سرور و کد نمایندگی تزریقی در اپ</div>
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-200">۲. نام برند، آدرس سرور و کد نمایندگی تزریقی در اپ</div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">نام برند اختصاصی اپلیکیشن (جایگزین «VPN چشمک»)</label>
+                      <input
+                        type="text"
+                        maxLength={60}
+                        value={brandNameInput}
+                        onChange={(e) => setBrandNameInput(e.target.value)}
+                        placeholder="مثلاً: آسمان VPN"
+                        className="w-full px-3 py-2 text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
                     <div>
                       <label className="block text-[11px] text-slate-500 mb-1">آدرس سرور پل (Server URL)</label>
                       <input
@@ -962,7 +1278,7 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
                         {
                           bridge_server_url: apkServerUrl.trim() || serverOrigin,
                           reseller_code: reseller?.resellerCode || session.resellerCode,
-                          brand_name: reseller?.brandName || session.brandName,
+                          brand_name: brandNameInput.trim() || reseller?.brandName || session.brandName,
                         },
                         null,
                         2
@@ -1211,6 +1527,381 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
                     </div>
                   )}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3.5: RESELLER CARD-TO-CARD, WALLET PACKAGES & RECEIPT APPROVALS */}
+          {activeTab === 'card-payment' && (
+            <div className="space-y-6">
+              {/* Top Grid: Bank Card + Telegram Settings & Wallet Token Packages */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Card & Telegram Bot Settings */}
+                <form
+                  onSubmit={handleSaveResellerPaymentSettings}
+                  className="lg:col-span-6 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                        <CreditCard className="w-5 h-5 text-[#0061FF]" />
+                        شماره کارت و درگاه کارت‌به‌کارت اپلیکیشن شما
+                      </h2>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        این مشخصات به کاربران اپلیکیشن شما هنگام خرید توکن نمایش داده می‌شود تا پول مستقیماً به حساب شما واریز گردد.
+                      </p>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs font-bold shrink-0 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={c2cEnabled}
+                        onChange={(e) => setC2cEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-[#0061FF] rounded"
+                      />
+                      <span>فعال</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-3">
+                      <label className="block text-xs font-bold mb-1">شماره کارت بانکی شما (۱۶ رقمی)</label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={c2cCardNumber}
+                        onChange={(e) => setC2cCardNumber(e.target.value)}
+                        placeholder="6037-9975-XXXX-XXXX"
+                        className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold mb-1">نام صاحب حساب / کارت</label>
+                      <input
+                        type="text"
+                        value={c2cCardOwner}
+                        onChange={(e) => setC2cCardOwner(e.target.value)}
+                        placeholder="مثلاً علی محمدی"
+                        className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">نام بانک</label>
+                      <input
+                        type="text"
+                        value={c2cBankName}
+                        onChange={(e) => setC2cBankName(e.target.value)}
+                        placeholder="مثلاً ملت"
+                        className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <Send className="w-4 h-4 text-[#0061FF]" />
+                        ربات تلگرام اختصاصی دریافت و تایید فیش (اختیاری)
+                      </span>
+                      <span className={`text-[11px] font-bold ${tgBotConfigured ? 'text-emerald-600' : 'text-slate-400'}`}>
+                        {tgBotConfigured ? 'متصل و فعال' : 'تنظیم نشده'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold mb-1">Telegram Bot Token</label>
+                        <input
+                          type="password"
+                          dir="ltr"
+                          value={tgBotTokenInput}
+                          onChange={(e) => setTgBotTokenInput(e.target.value)}
+                          placeholder={tgBotConfigured ? 'توکن ذخیره شده (برای تغییر وارد کنید)' : '123456:ABC-DEF...'}
+                          className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold mb-1">Telegram Chat ID شما</label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={tgChatIdInput}
+                          onChange={(e) => setTgChatIdInput(e.target.value)}
+                          placeholder="مثلاً 123456789"
+                          className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                        />
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800 leading-relaxed">
+                      اگر ربات تلگرام اختصاصی ست کنید، تصویر فیش هر کاربر با دکمه‌های تایید/رد به تلگرام خودتان ارسال می‌شود؛ علاوه بر آن همیشه می‌توانید از جدول پایین همین صفحه فیش‌ها را تایید یا رد کنید.
+                    </div>
+                  </div>
+
+                  {tgTestMsg && (
+                    <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200">
+                      {tgTestMsg}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="submit"
+                      disabled={isSavingC2C}
+                      className="px-4 py-2.5 text-xs font-bold text-white bg-[#0061FF] hover:bg-[#0052D6] rounded-xl flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {isSavingC2C ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      ذخیره تنظیمات کارت و ربات
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isTestingTg}
+                      onClick={handleTestResellerTelegram}
+                      className="px-4 py-2.5 text-xs font-bold text-[#0061FF] bg-[#EEF4FF] dark:bg-slate-800 hover:bg-blue-100 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {isTestingTg ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                      تست و اتصال ربات تلگرام
+                    </button>
+                  </div>
+                </form>
+
+                {/* Reseller's Token Recharge Wallet Packages */}
+                <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                        <Wallet className="w-5 h-5 text-[#0061FF]" />
+                        بسته‌های شارژ توکن کاربران شما
+                      </h2>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        نرخ و بسته‌های توکنی که کاربران اپلیکیشن شما برای خرید کارت‌به‌کارت مشاهده می‌کنند.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingWpkg(null);
+                        setWpkgForm({
+                          id: '',
+                          title: '',
+                          tokens: 500,
+                          bonusTokens: 50,
+                          priceTomans: 50000,
+                          isPopular: false,
+                        });
+                        setIsWpkgModalOpen(true);
+                      }}
+                      className="px-3.5 py-2 text-xs font-bold text-white bg-[#0061FF] hover:bg-[#0052D6] rounded-xl flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      افزودن بسته توکن
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[380px] overflow-y-auto">
+                    {walletPackages.map((pkg) => (
+                      <div
+                        key={pkg.id}
+                        className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-slate-900 dark:text-white">{pkg.title}</div>
+                            <div className="text-[11px] font-mono text-amber-600 font-bold mt-0.5">
+                              {pkg.tokens.toLocaleString('fa-IR')} توکن
+                              {pkg.bonusTokens > 0 ? ` + ${pkg.bonusTokens} هدیه` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingWpkg(pkg);
+                                setWpkgForm({
+                                  id: pkg.id,
+                                  title: pkg.title,
+                                  tokens: pkg.tokens,
+                                  bonusTokens: pkg.bonusTokens || 0,
+                                  priceTomans: pkg.priceTomans,
+                                  isPopular: Boolean(pkg.isPopular),
+                                });
+                                setIsWpkgModalOpen(true);
+                              }}
+                              className="p-1 text-slate-400 hover:text-[#0061FF]"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            {walletPackages.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleSaveWalletPackages(walletPackages.filter((w) => w.id !== pkg.id))}
+                                className="p-1 text-slate-400 hover:text-red-500"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+                          <span className="text-slate-500">مبلغ پرداخت:</span>
+                          <span className="font-mono font-bold text-emerald-600">
+                            {pkg.priceTomans.toLocaleString('fa-IR')} تومان
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Card-to-Card Receipts Table for This Reseller's App Users */}
+              <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl overflow-hidden">
+                <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Coins className="w-5 h-5 text-[#0061FF]" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      رسیدهای کارت به کارت ارسالی کاربران شما ({cardOrders.length})
+                    </h3>
+                    {pendingCardOrdersCount > 0 && (
+                      <span className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                        · {pendingCardOrdersCount} در انتظار تایید
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={fetchOverview}
+                    className="text-xs font-bold text-[#0061FF] hover:underline flex items-center gap-1 self-start sm:self-auto"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    بروزرسانی لیست فیش‌ها
+                  </button>
+                </div>
+
+                {cardOrders.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    هنوز هیچ کاربری از اپلیکیشن اختصاصی شما فیش کارت‌به‌کارت ارسال نکرده است. وقتی کاربر از صفحه شارژ کیف پول اپلیکیشن فیش بفرستد، اینجا نمایش داده می‌شود.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-right text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                          <th className="py-3 px-4">تصویر فیش</th>
+                          <th className="py-3 px-4">کاربر و یادداشت</th>
+                          <th className="py-3 px-4">توکن و مبلغ</th>
+                          <th className="py-3 px-4">زمان ثبت</th>
+                          <th className="py-3 px-4">وضعیت</th>
+                          <th className="py-3 px-4 text-left">عملیات</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {cardOrders.map((ord) => (
+                          <tr key={ord.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                            <td className="py-3 px-4">
+                              {ord.receiptImageUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingReceiptOrder(ord)}
+                                  className="relative group w-14 h-14 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900"
+                                >
+                                  <img
+                                    src={ord.receiptImageUrl}
+                                    alt="فیش واریزی"
+                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                  />
+                                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                                    <Eye className="w-4 h-4 text-white" />
+                                  </div>
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">بدون تصویر</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-slate-900 dark:text-white">{ord.userName || 'کاربر'}</div>
+                              <div className="font-mono text-[11px] text-slate-500" dir="ltr">{ord.userEmail}</div>
+                              {ord.userNotes && (
+                                <div className="text-[11px] text-[#0061FF] mt-1">توضیح: {ord.userNotes}</div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-mono font-bold text-amber-600">
+                                {ord.tokens.toLocaleString('fa-IR')} توکن
+                              </div>
+                              <div className="font-mono text-[11px] text-slate-500">
+                                {ord.amountTomans.toLocaleString('fa-IR')} تومان
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-[11px] font-mono text-slate-500">
+                              <div>{new Date(ord.createdAt).toLocaleDateString('fa-IR')}</div>
+                              <div>{new Date(ord.createdAt).toLocaleTimeString('fa-IR')}</div>
+                            </td>
+                            <td className="py-3 px-4 font-bold">
+                              {ord.status === 'pending' && (
+                                <span className="text-amber-600">در انتظار بررسی</span>
+                              )}
+                              {ord.status === 'approved' && (
+                                <span className="text-emerald-600 flex items-center gap-1">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  تایید و شارژ شد
+                                </span>
+                              )}
+                              {ord.status === 'rejected' && (
+                                <div className="text-red-600">
+                                  <span className="flex items-center gap-1">
+                                    <XCircle className="w-3.5 h-3.5" />
+                                    رد شد
+                                  </span>
+                                  {ord.rejectionReason && (
+                                    <div className="text-[10px] text-slate-400 font-normal mt-0.5">{ord.rejectionReason}</div>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-left">
+                              <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                {ord.status === 'pending' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={reviewingOrderId === ord.id}
+                                      onClick={() => handleReviewCardOrder(ord.id, 'approve')}
+                                      className="px-2.5 py-1.5 text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      تایید و شارژ
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={reviewingOrderId === ord.id}
+                                      onClick={() => {
+                                        setRejectingOrderId(ord.id);
+                                        setRejectionReasonInput('');
+                                      }}
+                                      className="px-2.5 py-1.5 text-[11px] font-bold text-white bg-red-600 hover:bg-red-500 rounded-lg flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                      رد فیش
+                                    </button>
+                                  </>
+                                )}
+                                {tgBotConfigured && ord.status === 'pending' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResendOrderToTelegram(ord.id)}
+                                    className="px-2.5 py-1.5 text-[11px] font-bold text-[#0061FF] bg-[#EEF4FF] dark:bg-slate-800 rounded-lg flex items-center gap-1 cursor-pointer"
+                                    title="ارسال به تلگرام شما"
+                                  >
+                                    <Send className="w-3 h-3" />
+                                    تلگرام
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1474,116 +2165,48 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
             </div>
           )}
 
-          {/* TAB 6: SECURITY */}
-          {activeTab === 'support' && (
-            <div className="max-w-2xl space-y-5">
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
-                <div className="flex items-start gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
-                  <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center shrink-0">
-                    <MessageCircle className="w-5 h-5 text-sky-400" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">پشتیبانی تلگرام</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      کاربران اپلیکیشن شما با دکمه پشتیبانی، مستقیم در تلگرام با شما گفتگو می‌کنند.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-3 flex-wrap">
-                    <div>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block">آیدی پشتیبانی فعال کاربران شما</span>
-                      <span className="text-sm font-bold font-mono text-slate-900 dark:text-slate-100" dir="ltr">
-                        {supportInfo.supportTelegramId || '— تنظیم نشده —'}
-                      </span>
-                    </div>
-                    <span
-                      className={`text-[10px] px-2 py-1 rounded-lg border font-bold ${
-                        supportInfo.supportTelegramSource === 'reseller'
-                          ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
-                          : supportInfo.supportTelegramSource === 'admin'
-                            ? 'bg-blue-500/10 text-blue-500 border-blue-500/30'
-                            : 'bg-amber-500/10 text-amber-500 border-amber-500/30'
-                      }`}
-                    >
-                      {supportInfo.supportTelegramSource === 'reseller'
-                        ? 'آیدی اختصاصی شما'
-                        : supportInfo.supportTelegramSource === 'admin'
-                          ? 'آیدی مدیر اصلی'
-                          : 'تنظیم نشده'}
-                    </span>
-                  </div>
-                  {supportInfo.supportTelegramLink && (
-                    <a
-                      href={supportInfo.supportTelegramLink}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#229ED9] hover:bg-[#1e8bc0] text-white text-xs font-bold transition-colors"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                      گفتگو در تلگرام
-                    </a>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                    آیدی تلگرام اختصاصی شما (اختیاری)
-                  </label>
-                  <div className="flex gap-2 flex-wrap">
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={supportIdInput}
-                      onChange={(e) => setSupportIdInput(e.target.value)}
-                      placeholder="@my_support یا 123456789"
-                      className="flex-1 min-w-[200px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-slate-100 outline-none focus:border-[#0061FF]"
-                    />
-                    <button
-                      type="button"
-                      disabled={isSavingSupport}
-                      onClick={async () => {
-                        setIsSavingSupport(true);
-                        try {
-                          const res = await authFetch('/api/reseller/support-telegram', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ supportTelegramId: normalizeTelegramId(supportIdInput) }),
-                          });
-                          const data = await res.json();
-                          if (data?.success) {
-                            if (data.supportContact) {
-                              setSupportInfo({
-                                supportTelegramId: data.supportContact.supportTelegramId || '',
-                                supportTelegramLink: data.supportContact.supportTelegramLink || '',
-                                supportTelegramSource: data.supportContact.supportTelegramSource || 'none',
-                              });
-                            }
-                            showToast(data.message || 'ذخیره شد.', 'success');
-                          } else {
-                            showToast(data?.message || 'ذخیره انجام نشد.', 'error');
-                          }
-                        } catch (err: any) {
-                          showToast(err?.message || 'خطا در ارتباط با سرور', 'error');
-                        } finally {
-                          setIsSavingSupport(false);
-                        }
-                      }}
-                      className="px-5 py-2.5 rounded-xl bg-[#0061FF] hover:bg-[#0052d6] text-white text-xs font-bold disabled:opacity-50 inline-flex items-center gap-2"
-                    >
-                      {isSavingSupport ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                      ذخیره آیدی
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    اگر خالی بگذاری، کاربران به آیدی پشتیبانی مدیر اصلی هدایت می‌شوند.
+          {/* TAB: RESELLER SETTINGS */}
+          {activeTab === 'settings' && (
+            <div className="max-w-2xl bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-5">
+              <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                <span className="w-10 h-10 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 text-[#0061FF] dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Settings className="w-5 h-5" />
+                </span>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">تنظیمات پنل و برند اختصاصی</h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    نام برند دلخواه خود را تنظیم کنید تا در هدر پنل نمایندگی و تمام متن‌های اپلیکیشن اختصاصی شما (جایگزین «VPN چشمک») نمایش داده شود.
                   </p>
                 </div>
               </div>
+
+              <form onSubmit={handleSaveBrandName} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    نام برند پنل و اپلیکیشن شما (جایگزین «VPN چشمک» در اپ):
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={brandNameInput}
+                    onChange={(e) => setBrandNameInput(e.target.value)}
+                    placeholder="مثلاً: آسمان VPN یا پارس نت"
+                    className="w-full px-4 py-2.5 text-xs font-bold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl focus:border-[#0061FF] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSavingBrand}
+                  className="px-5 py-2.5 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/20 flex items-center gap-2 cursor-pointer"
+                >
+                  {isSavingBrand ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                  <span>ذخیره تنظیمات برند</span>
+                </button>
+              </form>
             </div>
           )}
 
+          {/* TAB 6: SECURITY */}
           {activeTab === 'security' && (
             <div className="max-w-lg bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4">
               <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -1723,6 +2346,192 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Wallet Token Package Add/Edit Modal */}
+      {isWpkgModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {editingWpkg ? 'ویرایش بسته شارژ توکن' : 'افزودن بسته شارژ توکن جدید'}
+            </h3>
+            <form onSubmit={handleWpkgModalSubmit} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold mb-1">عنوان بسته</label>
+                <input
+                  type="text"
+                  required
+                  value={wpkgForm.title}
+                  onChange={(e) => setWpkgForm({ ...wpkgForm, title: e.target.value })}
+                  placeholder="مثلاً بسته اقتصادی ۵۰۰ توکن"
+                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold mb-1">تعداد توکن</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={wpkgForm.tokens}
+                    onChange={(e) => setWpkgForm({ ...wpkgForm, tokens: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">توکن هدیه</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={wpkgForm.bonusTokens}
+                    onChange={(e) => setWpkgForm({ ...wpkgForm, bonusTokens: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">قیمت تومانی (جهت واریز کارت به کارت)</label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={wpkgForm.priceTomans}
+                  onChange={(e) => setWpkgForm({ ...wpkgForm, priceTomans: Number(e.target.value) })}
+                  className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsWpkgModalOpen(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 dark:bg-slate-800 rounded-xl"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingWpkg}
+                  className="px-5 py-2 text-xs font-bold text-white bg-[#0061FF] rounded-xl"
+                >
+                  ذخیره بسته
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Receipt Image Preview Modal */}
+      {viewingReceiptOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setViewingReceiptOrder(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                تصویر فیش واریزی · {viewingReceiptOrder.userEmail}
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingReceiptOrder(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {viewingReceiptOrder.receiptImageUrl && (
+              <div className="max-h-[60vh] overflow-auto rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-center">
+                <img
+                  src={viewingReceiptOrder.receiptImageUrl}
+                  alt="فیش واریزی"
+                  className="max-w-full max-h-[58vh] object-contain"
+                />
+              </div>
+            )}
+            <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
+              <span className="font-mono font-bold text-amber-600">
+                {viewingReceiptOrder.tokens.toLocaleString('fa-IR')} توکن · {viewingReceiptOrder.amountTomans.toLocaleString('fa-IR')} تومان
+              </span>
+              {viewingReceiptOrder.status === 'pending' && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const oid = viewingReceiptOrder.id;
+                      setViewingReceiptOrder(null);
+                      handleReviewCardOrder(oid, 'approve');
+                    }}
+                    className="px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-600 rounded-lg"
+                  >
+                    تایید و شارژ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const oid = viewingReceiptOrder.id;
+                      setViewingReceiptOrder(null);
+                      setRejectingOrderId(oid);
+                      setRejectionReasonInput('');
+                    }}
+                    className="px-3.5 py-1.5 text-xs font-bold text-white bg-red-600 rounded-lg"
+                  >
+                    رد فیش
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reject Receipt Reason Modal */}
+      {rejectingOrderId && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">رد فیش واریزی</h3>
+            <div>
+              <label className="block text-xs font-bold mb-1">علت رد فیش (نمایش به کاربر):</label>
+              <input
+                type="text"
+                value={rejectionReasonInput}
+                onChange={(e) => setRejectionReasonInput(e.target.value)}
+                placeholder="مثلاً مبلغ واریزی با بسته انتخاب‌شده تطابق ندارد"
+                className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRejectingOrderId(null);
+                  setRejectionReasonInput('');
+                }}
+                className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 dark:bg-slate-800 rounded-xl"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={reviewingOrderId === rejectingOrderId}
+                onClick={() =>
+                  handleReviewCardOrder(
+                    rejectingOrderId,
+                    'reject',
+                    rejectionReasonInput.trim() || 'رسید ارسالی نامعتبر است یا وجه واریز نشده است.'
+                  )
+                }
+                className="px-4 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-500 rounded-xl"
+              >
+                تایید رد فیش
+              </button>
+            </div>
           </div>
         </div>
       )}

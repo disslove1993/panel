@@ -34,6 +34,10 @@ import {
   LayoutGrid,
   LogOut,
   KeyRound,
+  Menu,
+  Settings,
+  MessageCircle,
+  X,
 } from 'lucide-react';
 import { SanaeiClient, SanaeiInbound, SanaeiPanelProfile } from './types/sanaei';
 import { PanelAuthSession } from './types/bridge';
@@ -53,7 +57,8 @@ import { PanelConnectionModal } from './components/PanelConnectionModal';
 import { AddClientModal } from './components/AddClientModal';
 import { ClientConfigModal } from './components/ClientConfigModal';
 import { InboundDetailsModal } from './components/InboundDetailsModal';
-import { BridgeManagementView } from './components/BridgeManagementView';
+import { BridgeManagementView, BridgeManagementTab } from './components/BridgeManagementView';
+import { SupportTelegramSection } from './components/SupportTelegramSection';
 import { LoginView } from './components/LoginView';
 import { ResellerPortalView } from './components/ResellerPortalView';
 
@@ -76,15 +81,18 @@ const EMPTY_PROFILE_PLACEHOLDER: SanaeiPanelProfile = {
   onlineEmails: [],
 };
 
-type ActiveSection = 'inbounds' | 'bridge' | 'clients' | 'servers' | 'manual-connect';
+type ActiveSection = 'inbounds' | 'bridge' | 'clients' | 'servers' | 'manual-connect' | 'support';
 
 export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
-  const [authStatus, setAuthStatus] = useState<{ needsSetup: boolean; defaultAdminUsername: string }>({
+  const [authStatus, setAuthStatus] = useState<{ needsSetup: boolean; defaultAdminUsername: string; brandName: string }>({
     needsSetup: false,
     defaultAdminUsername: 'admin',
+    brandName: 'چشمک',
   });
   const [authSession, setAuthSession] = useState<PanelAuthSession | null>(null);
+  const [isMainHamburgerOpen, setIsMainHamburgerOpen] = useState(false);
+  const [bridgeTabRequest, setBridgeTabRequest] = useState<{ tab: BridgeManagementTab; nonce: number } | null>(null);
   const [isAdminPassModalOpen, setIsAdminPassModalOpen] = useState(false);
   const [adminCurrPass, setAdminCurrPass] = useState('');
   const [adminNewPass, setAdminNewPass] = useState('');
@@ -175,6 +183,7 @@ export default function App() {
         setAuthStatus({
           needsSetup: Boolean(data?.needsSetup),
           defaultAdminUsername: data?.defaultAdminUsername || 'admin',
+          brandName: (data?.brandName || 'چشمک').trim() || 'چشمک',
         });
         if (data?.authenticated && data?.session) {
           const meRes = await authFetch('/api/auth/me');
@@ -681,6 +690,7 @@ export default function App() {
       setAuthStatus({
         needsSetup: Boolean(data?.needsSetup),
         defaultAdminUsername: data?.defaultAdminUsername || 'admin',
+        brandName: (data?.brandName || 'چشمک').trim() || 'چشمک',
       });
     } catch {}
   };
@@ -719,11 +729,23 @@ export default function App() {
     }
   };
 
+  const activeBrandName = (authSession?.brandName || authStatus.brandName || 'چشمک').trim() || 'چشمک';
+
+  useEffect(() => {
+    document.title = `پنل ${activeBrandName} | مدیریت پیشرفته ثنایی و پل ارتباطی`;
+  }, [activeBrandName]);
+
+  const handleBrandNameChange = (newBrand: string) => {
+    const clean = (newBrand || '').trim() || 'چشمک';
+    setAuthStatus((prev) => ({ ...prev, brandName: clean }));
+    setAuthSession((prev) => (prev ? { ...prev, brandName: clean } : prev));
+  };
+
   if (authLoading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#F4F7FE] dark:bg-slate-950 text-slate-700 dark:text-slate-300 gap-3">
         <Loader2 className="w-8 h-8 animate-spin text-[#0061FF]" />
-        <div className="text-xs font-bold">در حال بررسی وضعیت احراز هویت پنل چشمک...</div>
+        <div className="text-xs font-bold">در حال بررسی وضعیت احراز هویت پنل {activeBrandName}...</div>
       </div>
     );
   }
@@ -731,17 +753,12 @@ export default function App() {
   if (!authSession) {
     return (
       <LoginView
-        onLoginSuccess={(token, user) =>
-          handleAuthenticated({
-            token,
-            role: user?.role === 'reseller' ? 'reseller' : 'admin',
-            username: user?.username || '',
-            displayName: user?.displayName || user?.username || '',
-            resellerId: user?.resellerId,
-            resellerCode: user?.resellerCode,
-            brandName: user?.brandName,
-          })
-        }
+        needsSetup={authStatus.needsSetup}
+        defaultAdminUsername={authStatus.defaultAdminUsername}
+        brandName={activeBrandName}
+        isDark={isDark}
+        onToggleDark={() => setIsDark(!isDark)}
+        onAuthenticated={handleAuthenticated}
       />
     );
   }
@@ -757,325 +774,426 @@ export default function App() {
     );
   }
 
+  const openBridgeTab = (tab: BridgeManagementTab) => {
+    setActiveSection('bridge');
+    setBridgeTabRequest({ tab, nonce: Date.now() });
+    setIsMainHamburgerOpen(false);
+  };
+
+  const activeSectionLabel = (() => {
+    if (activeSection === 'inbounds') return 'این‌باندها و داشبورد';
+    if (activeSection === 'manual-connect') return 'اتصال دستی پنل';
+    if (activeSection === 'clients') return 'همه کاربران';
+    if (activeSection === 'servers') return 'سرورهای ذخیره شده';
+    if (activeSection === 'support') return 'پشتیبانی تلگرام';
+    if (activeSection === 'bridge') {
+      const t = bridgeTabRequest?.tab || 'dashboard';
+      const map: Record<BridgeManagementTab, string> = {
+        dashboard: 'آمار و گزارش اپلیکیشن',
+        plans: 'مدیریت پلن‌ها',
+        users: 'کاربران اپلیکیشن',
+        resellers: 'مدیریت نمایندگان',
+        wallet: 'کیف پول و پرداخت',
+        docs: 'مستندات API',
+        apk: 'ساخت APK اختصاصی',
+        simulator: 'شبیه‌ساز اپلیکیشن',
+        settings: 'تنظیمات پنل و برند',
+      };
+      return map[t] || 'مدیریت اپلیکیشن';
+    }
+    return 'داشبورد';
+  })();
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#F4F7FE] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Top Bar Contract: Strictly 3 zones separated by gap-8 */}
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-8 px-6 py-3.5 bg-white dark:bg-slate-900 border-b border-[#E6EDFF] dark:border-slate-800 shadow-[0_2px_15px_-3px_rgba(0,97,255,0.05)]">
-        {/* Zone 1: Brand Title, single line */}
-        <a
-          href="#top"
-          onClick={(e) => {
-            e.preventDefault();
-            setActiveSection('inbounds');
-          }}
-          className="text-lg font-black tracking-tight text-[#0061FF] dark:text-blue-400 whitespace-nowrap shrink-0 flex items-center gap-2.5"
+    <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FE] via-[#F6F9FF] to-[#EEF3FC] text-slate-900 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900 dark:text-slate-100">
+      {/* AAA Glassmorphic Top Navigation Bar */}
+      <header className="sticky top-0 z-30 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-b border-slate-200/70 dark:border-slate-800/80 shadow-[0_4px_24px_-6px_rgba(15,23,42,0.06)]">
+        <div
+          className={
+            activeSection === 'support'
+              ? 'w-full flex items-center justify-between gap-3 px-3 sm:px-5 lg:px-6 py-3'
+              : 'max-w-7xl mx-auto flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3'
+          }
         >
-          <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] flex items-center justify-center text-white shadow-md shadow-blue-500/25">
-            <Eye className="w-5 h-5" />
-          </span>
-          <span>پنل چشمک · نسخه ۴</span>
-        </a>
+          {/* Zone 1: Hamburger Button + Brand Title + Active Section Pill */}
+          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsMainHamburgerOpen((prev) => !prev)}
+              className="px-3 py-2 text-xs font-bold rounded-xl bg-[#EEF4FF] dark:bg-slate-800 text-[#0061FF] dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-slate-700 border border-[#CFE0FF]/70 dark:border-slate-700 flex items-center gap-2 cursor-pointer transition-all shrink-0"
+              aria-expanded={isMainHamburgerOpen}
+              aria-label="باز کردن منوی اصلی"
+            >
+              {isMainHamburgerOpen ? <X className="w-4 h-4 sm:w-5 sm:h-5" /> : <Menu className="w-4 h-4 sm:w-5 sm:h-5" />}
+              <span>منو</span>
+            </button>
+            <a
+              href="#top"
+              onClick={(e) => {
+                e.preventDefault();
+                setActiveSection('inbounds');
+                setIsMainHamburgerOpen(false);
+              }}
+              className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2.5"
+            >
+              <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] flex items-center justify-center text-white shadow-md shadow-blue-500/25">
+                <Eye className="w-5 h-5" />
+              </span>
+              <span className="bg-gradient-to-l from-[#0061FF] to-[#2563EB] dark:from-blue-400 dark:to-sky-300 bg-clip-text text-transparent">
+                پنل {activeBrandName}
+              </span>
+            </a>
+            <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100/80 dark:bg-slate-800/80 text-[11px] font-bold text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70 truncate">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#0061FF]" />
+              {activeSectionLabel}
+            </span>
+          </div>
 
-        {/* Zone 2: 5 concise single-line navigation links */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400">
-          <button
-            type="button"
-            onClick={() => setActiveSection('inbounds')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'inbounds'
-                ? 'text-[#0061FF] dark:text-blue-400 underline underline-offset-8 decoration-2 decoration-[#0061FF] font-bold'
-                : 'hover:text-[#0061FF] dark:hover:text-blue-400'
-            }`}
-          >
-            این‌باندهای پنل
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('bridge')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
-              activeSection === 'bridge'
-                ? 'text-[#0061FF] dark:text-blue-400 underline underline-offset-8 decoration-2 decoration-[#0061FF] font-bold'
-                : 'hover:text-[#0061FF] dark:hover:text-blue-400 text-[#0061FF] dark:text-blue-400'
-            }`}
-          >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            پل ارتباطی اپلیکیشن (Bridge API)
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('manual-connect')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'manual-connect'
-                ? 'text-[#0061FF] dark:text-blue-400 underline underline-offset-8 decoration-2 decoration-[#0061FF] font-bold'
-                : 'hover:text-[#0061FF] dark:hover:text-blue-400'
-            }`}
-          >
-            اتصال دستی پنل
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('clients')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'clients'
-                ? 'text-[#0061FF] dark:text-blue-400 underline underline-offset-8 decoration-2 decoration-[#0061FF] font-bold'
-                : 'hover:text-[#0061FF] dark:hover:text-blue-400'
-            }`}
-          >
-            همه کاربران
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('servers')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'servers'
-                ? 'text-[#0061FF] dark:text-blue-400 underline underline-offset-8 decoration-2 decoration-[#0061FF] font-bold'
-                : 'hover:text-[#0061FF] dark:hover:text-blue-400'
-            }`}
-          >
-            سرورهای ذخیره شده
-          </button>
-        </nav>
-
-        {/* Zone 3: 1 Primary Action */}
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setEditingProfile(null);
-              setIsConnectModalOpen(true);
-            }}
-            className="px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/25 transition-all whitespace-nowrap shrink-0"
-          >
-            + اتصال پنل ثنایی جدید
-          </button>
+          {/* Zone 2: Quick Top Actions */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsDark(!isDark)}
+              className="p-2 rounded-xl bg-slate-100/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              title={isDark ? 'تغییر به حالت روشن' : 'تغییر به حالت تیره'}
+            >
+              {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-[#0061FF]" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => openBridgeTab('settings')}
+              className={`px-3 sm:px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeSection === 'bridge' && bridgeTabRequest?.tab === 'settings'
+                  ? 'bg-[#0061FF] text-white shadow-md shadow-blue-500/25'
+                  : 'bg-[#EEF4FF] dark:bg-slate-800 text-[#0061FF] dark:text-blue-300 hover:bg-blue-100 border border-[#CFE0FF]/70 dark:border-slate-700'
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+              <span className="hidden sm:inline">تنظیمات</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingProfile(null);
+                setIsConnectModalOpen(true);
+                setIsMainHamburgerOpen(false);
+              }}
+              className="px-3 sm:px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/25 transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" />
+              <span className="hidden sm:inline">اتصال پنل جدید</span>
+              <span className="sm:hidden">اتصال</span>
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Main Workspace Canvas: Sidebar (260px in RTL) + Main Content Viewport */}
-      <div className="flex-1 flex flex-col lg:flex-row">
-        {/* Sidebar styled after Edaca reference */}
-        <aside className="w-full lg:w-64 xl:w-72 shrink-0 bg-white dark:bg-slate-900 border-b lg:border-b-0 lg:border-l border-[#E6EDFF] dark:border-slate-800 p-5 flex flex-col justify-between gap-6">
-          <div className="space-y-6">
-            {/* Primary Navigation Menu (Edaca Style) */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-400 dark:text-slate-500 px-2 mb-2">
-                منوی مدیریت پنل چشمک (v4.0)
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setActiveSection('inbounds')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all ${
-                  activeSection === 'inbounds'
-                    ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-[#EEF4FF] dark:hover:bg-slate-800/60 hover:text-[#0061FF]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <LayoutGrid className="w-4 h-4" />
-                  <span>داشبورد و این‌باندها</span>
-                </span>
-                <div className="flex items-center gap-1">
-                  <span className="font-mono tabular-nums text-[11px] opacity-85">{stats.totalInbounds}</span>
-                  <ChevronLeft className="w-3.5 h-3.5 opacity-70" />
+      {/* Main Side Hamburger Drawer (Outside header so backdrop-blur doesn't trap fixed positioning) */}
+      {isMainHamburgerOpen && (
+        <div className="fixed inset-0 z-50">
+          <div
+            className="fixed inset-0 bg-black/45 backdrop-blur-xs"
+            onClick={() => setIsMainHamburgerOpen(false)}
+          />
+          <div className="fixed inset-y-0 right-0 w-80 sm:w-[380px] max-w-[90vw] bg-white dark:bg-slate-900 border-l border-[#E6EDFF] dark:border-slate-800 shadow-2xl flex flex-col justify-between overflow-y-auto z-10">
+              <div className="p-5 space-y-6">
+                {/* Drawer Header */}
+                <div className="flex items-center justify-between border-b border-[#E6EDFF] dark:border-slate-800 pb-4">
+                  <div className="flex items-center gap-2.5 text-base font-black text-[#0061FF] dark:text-blue-400">
+                    <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] flex items-center justify-center text-white">
+                      <Eye className="w-4 h-4" />
+                    </span>
+                    <span>منوی پنل {activeBrandName}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsMainHamburgerOpen(false)}
+                    className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                    aria-label="بستن منو"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-              </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveSection('bridge')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all ${
-                  activeSection === 'bridge'
-                    ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-[#EEF4FF] dark:hover:bg-slate-800/60 hover:text-[#0061FF]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Smartphone className="w-4 h-4" />
-                  <span>پل ارتباطی اپلیکیشن (Bridge)</span>
-                </span>
-                <ChevronLeft className="w-3.5 h-3.5 opacity-70" />
-              </button>
+                {/* Clean Vertical Grouped Panel Options */}
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-400 dark:text-slate-500 px-1">مدیریت سرور و کاربران</div>
+                    <div className="flex flex-col gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSection('inbounds');
+                          setIsMainHamburgerOpen(false);
+                        }}
+                        className={`w-full px-3.5 py-2.5 text-xs font-bold rounded-xl flex items-center justify-between cursor-pointer transition-all ${
+                          activeSection === 'inbounds'
+                            ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/20'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-[#EEF4FF] dark:hover:bg-slate-800 hover:text-[#0061FF]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <LayoutGrid className="w-4 h-4 shrink-0" />
+                          <span>داشبورد و این‌باندها</span>
+                        </span>
+                        <span className="text-[11px] font-mono opacity-80">{stats.totalInbounds}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSection('clients');
+                          setIsMainHamburgerOpen(false);
+                        }}
+                        className={`w-full px-3.5 py-2.5 text-xs font-bold rounded-xl flex items-center justify-between cursor-pointer transition-all ${
+                          activeSection === 'clients'
+                            ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/20'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-[#EEF4FF] dark:hover:bg-slate-800 hover:text-[#0061FF]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Users className="w-4 h-4 shrink-0" />
+                          <span>همه کاربران (Clients)</span>
+                        </span>
+                        <span className="text-[11px] font-mono opacity-80">{stats.totalClients}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSection('servers');
+                          setIsMainHamburgerOpen(false);
+                        }}
+                        className={`w-full px-3.5 py-2.5 text-xs font-bold rounded-xl flex items-center justify-between cursor-pointer transition-all ${
+                          activeSection === 'servers'
+                            ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/20'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-[#EEF4FF] dark:hover:bg-slate-800 hover:text-[#0061FF]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Server className="w-4 h-4 shrink-0" />
+                          <span>سرورهای ذخیره شده</span>
+                        </span>
+                        <span className="text-[11px] font-mono opacity-80">{profiles.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSection('manual-connect');
+                          setIsMainHamburgerOpen(false);
+                        }}
+                        className={`w-full px-3.5 py-2.5 text-xs font-bold rounded-xl flex items-center gap-2.5 cursor-pointer transition-all ${
+                          activeSection === 'manual-connect'
+                            ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/20'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-[#EEF4FF] dark:hover:bg-slate-800 hover:text-[#0061FF]'
+                        }`}
+                      >
+                        <Globe className="w-4 h-4 shrink-0" />
+                        <span>اتصال دستی پنل ثنایی</span>
+                      </button>
+                    </div>
+                  </div>
 
-              <button
-                type="button"
-                onClick={() => setActiveSection('manual-connect')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all ${
-                  activeSection === 'manual-connect'
-                    ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-[#EEF4FF] dark:hover:bg-slate-800/60 hover:text-[#0061FF]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Globe className="w-4 h-4" />
-                  <span>اتصال دستی پنل ثنایی</span>
-                </span>
-                <ChevronLeft className="w-3.5 h-3.5 opacity-70" />
-              </button>
+                  <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-400 dark:text-slate-500 px-1">اپلیکیشن و فروش</div>
+                    <div className="flex flex-col gap-1">
+                      {[
+                        { tab: 'dashboard' as BridgeManagementTab, label: 'آمار و گزارش اپلیکیشن', icon: Smartphone },
+                        { tab: 'plans' as BridgeManagementTab, label: 'پلن‌های اشتراک', icon: Sparkles },
+                        { tab: 'users' as BridgeManagementTab, label: 'کاربران اپلیکیشن', icon: Users },
+                        { tab: 'resellers' as BridgeManagementTab, label: 'مدیریت نمایندگان', icon: UserPlus },
+                        { tab: 'wallet' as BridgeManagementTab, label: 'کیف پول و پرداخت', icon: ShieldCheck },
+                        { tab: 'apk' as BridgeManagementTab, label: 'ساخت APK اختصاصی', icon: Smartphone },
+                        { tab: 'docs' as BridgeManagementTab, label: 'مستندات API', icon: Code2 },
+                      ].map((item) => {
+                        const Icon = item.icon;
+                        const isActive = activeSection === 'bridge' && bridgeTabRequest?.tab === item.tab;
+                        return (
+                          <button
+                            key={item.tab}
+                            type="button"
+                            onClick={() => openBridgeTab(item.tab)}
+                            className={`w-full px-3.5 py-2.5 text-xs font-bold rounded-xl flex items-center gap-2.5 cursor-pointer transition-all ${
+                              isActive
+                                ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/20'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-[#EEF4FF] dark:hover:bg-slate-800 hover:text-[#0061FF]'
+                            }`}
+                          >
+                            <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-[#0061FF]'}`} />
+                            <span>{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-              <button
-                type="button"
-                onClick={() => setActiveSection('clients')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all ${
-                  activeSection === 'clients'
-                    ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-[#EEF4FF] dark:hover:bg-slate-800/60 hover:text-[#0061FF]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Users className="w-4 h-4" />
-                  <span>بانک کاربران همه این‌باندها</span>
-                </span>
-                <div className="flex items-center gap-1">
-                  <span className="font-mono tabular-nums text-[11px] opacity-85">{stats.totalClients}</span>
-                  <ChevronLeft className="w-3.5 h-3.5 opacity-70" />
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => openBridgeTab('settings')}
+                      className={`w-full px-3.5 py-2.5 text-xs font-bold rounded-xl flex items-center gap-2.5 cursor-pointer transition-all ${
+                        activeSection === 'bridge' && bridgeTabRequest?.tab === 'settings'
+                          ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/20'
+                          : 'bg-[#EEF4FF] dark:bg-blue-950/40 text-[#0061FF] dark:text-blue-300 border border-[#CFE0FF] dark:border-blue-800 hover:bg-blue-100'
+                      }`}
+                    >
+                      <Settings className="w-4 h-4 shrink-0" />
+                      <span>تنظیمات</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-400 dark:text-slate-500 px-1">ارتباط و پشتیبانی</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSection('support');
+                        setIsMainHamburgerOpen(false);
+                      }}
+                      className={`w-full px-3.5 py-2.5 text-xs font-bold rounded-xl flex items-center justify-between cursor-pointer transition-all ${
+                        activeSection === 'support'
+                          ? 'bg-gradient-to-l from-[#229ED9] to-[#0061FF] text-white shadow-md shadow-sky-500/20'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-[#E8F6FD] dark:hover:bg-slate-800 hover:text-[#1B8DC2]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>پشتیبانی تلگرام</span>
+                      </span>
+                      <ChevronLeft className="w-3.5 h-3.5 opacity-70" />
+                    </button>
+                  </div>
                 </div>
-              </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveSection('servers')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all ${
-                  activeSection === 'servers'
-                    ? 'bg-gradient-to-l from-[#0061FF] to-[#2B7FFF] text-white shadow-md shadow-blue-500/25'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-[#EEF4FF] dark:hover:bg-slate-800/60 hover:text-[#0061FF]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Server className="w-4 h-4" />
-                  <span>سرورهای متصل ({profiles.length})</span>
-                </span>
-                <ChevronLeft className="w-3.5 h-3.5 opacity-70" />
-              </button>
-            </div>
-
-            {/* Active Server Selector List */}
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                  پنل‌های ثنایی متصل ({profiles.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingProfile(null);
-                    setIsConnectModalOpen(true);
-                  }}
-                  className="text-xs font-bold text-[#0061FF] dark:text-blue-400 hover:underline flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  افزودن پنل
-                </button>
-              </div>
-
-              <div className="space-y-2">
-                {profiles.length === 0 ? (
-                  <div className="p-4 rounded-2xl bg-[#F8FAFF] dark:bg-slate-950/50 border border-dashed border-[#CBD9FF] dark:border-slate-800 text-center space-y-2.5">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      هنوز هیچ پنل ثنایی ثبت نشده است
-                    </p>
+                {/* Connected Sanaei Panels (Moved from Sidebar into Menu) */}
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                      پنل‌های ثنایی متصل ({profiles.length})
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
                         setEditingProfile(null);
                         setIsConnectModalOpen(true);
+                        setIsMainHamburgerOpen(false);
                       }}
-                      className="w-full py-2 px-3 bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] text-white rounded-xl text-xs font-bold shadow-sm shadow-blue-500/20 transition-all"
+                      className="text-xs font-bold text-[#0061FF] dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
                     >
-                      + اتصال اولین پنل ثنایی
+                      <Plus className="w-3.5 h-3.5" />
+                      افزودن پنل
                     </button>
                   </div>
-                ) : (
-                  profiles.map((prof) => {
-                    const isSelected = prof.id === activeProfile.id;
-                    return (
-                      <div
-                        key={prof.id}
-                        onClick={() => {
-                          setActiveProfileId(prof.id);
-                          if (prof.mode === 'live') {
-                            syncProfileToServerBridge(prof);
-                          }
-                          if (prof.inbounds.length > 0) {
-                            setExpandedInboundIds([prof.inbounds[0].id]);
-                          }
-                        }}
-                        className={`p-3 rounded-xl border cursor-pointer transition-all ${
-                          isSelected
-                            ? 'bg-[#EEF4FF] dark:bg-blue-950/40 border-[#0061FF]/40 dark:border-blue-500/50 text-slate-900 dark:text-white'
-                            : 'bg-slate-50/70 dark:bg-slate-950/40 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-300 dark:hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="text-xs font-bold truncate">{prof.name}</span>
-                          <span className="text-[11px] font-mono tabular-nums text-[#0061FF] dark:text-blue-400 font-bold shrink-0">
-                            {prof.inbounds.length} این‌باند
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono" dir="ltr">
-                          <span className="truncate">{prof.hostname}</span>
-                          <span>
-                            {prof.mode === 'live' ? 'API' : prof.mode === 'json' ? 'JSON' : 'Demo'}
-                          </span>
-                        </div>
+
+                  <div className="space-y-2">
+                    {profiles.length === 0 ? (
+                      <div className="p-4 rounded-2xl bg-[#F8FAFF] dark:bg-slate-950/50 border border-dashed border-[#CBD9FF] dark:border-slate-800 text-center space-y-2.5">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          هنوز هیچ پنل ثنایی ثبت نشده است
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingProfile(null);
+                            setIsConnectModalOpen(true);
+                            setIsMainHamburgerOpen(false);
+                          }}
+                          className="w-full py-2 px-3 bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] text-white rounded-xl text-xs font-bold shadow-sm shadow-blue-500/20 transition-all"
+                        >
+                          + اتصال اولین پنل ثنایی
+                        </button>
                       </div>
-                    );
-                  })
-                )}
+                    ) : (
+                      profiles.map((prof) => {
+                        const isSelected = prof.id === activeProfile.id;
+                        return (
+                          <div
+                            key={prof.id}
+                            onClick={() => {
+                              setActiveProfileId(prof.id);
+                              if (prof.mode === 'live') {
+                                syncProfileToServerBridge(prof);
+                              }
+                              if (prof.inbounds.length > 0) {
+                                setExpandedInboundIds([prof.inbounds[0].id]);
+                              }
+                              setIsMainHamburgerOpen(false);
+                            }}
+                            className={`p-3 rounded-xl border cursor-pointer transition-all ${
+                              isSelected
+                                ? 'bg-[#EEF4FF] dark:bg-blue-950/40 border-[#0061FF]/40 dark:border-blue-500/50 text-slate-900 dark:text-white'
+                                : 'bg-slate-50/70 dark:bg-slate-950/40 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-300 dark:hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="text-xs font-bold truncate">{prof.name}</span>
+                              <span className="text-[11px] font-mono tabular-nums text-[#0061FF] dark:text-blue-400 font-bold shrink-0">
+                                {prof.inbounds.length} این‌باند
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono" dir="ltr">
+                              <span className="truncate">{prof.hostname}</span>
+                              <span>{prof.mode === 'live' ? 'API' : prof.mode === 'json' ? 'JSON' : 'Demo'}</span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Drawer Footer */}
+              <div className="p-5 border-t border-slate-100 dark:border-slate-800 space-y-3 bg-slate-50/60 dark:bg-slate-950/40">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsDark(!isDark)}
+                    className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0061FF] dark:text-blue-300 bg-[#EEF4FF] dark:bg-slate-800 hover:bg-blue-100 dark:hover:bg-slate-700 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-[#0061FF]" />}
+                    <span>{isDark ? 'حالت روشن' : 'حالت تیره'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAdminPassModalOpen(true);
+                      setIsMainHamburgerOpen(false);
+                    }}
+                    className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-[#0061FF]" />
+                    <span>تغییر رمز</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMainHamburgerOpen(false);
+                      handleLogout();
+                    }}
+                    className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/50 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>خروج</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                  پنل {activeBrandName} نسخه ۴.۰ — مدیر کل (<span className="font-mono">{authSession.username}</span>)
+                </p>
               </div>
             </div>
           </div>
+        )}
 
-          {/* Sidebar Footer: Theme Switch & Connection Guide */}
-          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">حالت نمایش پنل</span>
-              <button
-                type="button"
-                onClick={() => setIsDark(!isDark)}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#0061FF] dark:text-blue-300 bg-[#EEF4FF] dark:bg-slate-800 hover:bg-blue-100 dark:hover:bg-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0"
-              >
-                {isDark ? (
-                  <>
-                    <Sun className="w-3.5 h-3.5 text-amber-400" />
-                    حالت روشن
-                  </>
-                ) : (
-                  <>
-                    <Moon className="w-3.5 h-3.5 text-[#0061FF]" />
-                    حالت تیره
-                  </>
-                )}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setIsAdminPassModalOpen(true)}
-                className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-[#0061FF]" />
-                تغییر رمز
-              </button>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/50 rounded-xl transition-colors cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                خروج از پنل
-              </button>
-            </div>
-
-            <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
-              پنل چشمک نسخه ۴.۰ — واردشده با حساب مدیر کل (<span className="font-mono">{authSession.username}</span>).
-            </p>
-          </div>
-        </aside>
+      {/* Main Workspace Canvas: Full-Width Main Content Viewport */}
+      <div className="flex-1 flex flex-col">
 
         {/* Main Content Viewport */}
-        <main className="flex-1 p-6 lg:p-8 max-w-full overflow-x-hidden space-y-6">
+        <main
+          className={
+            activeSection === 'support'
+              ? 'flex-1 w-full px-3 sm:px-5 lg:px-6 py-4 sm:py-5 overflow-x-hidden space-y-4'
+              : 'flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 overflow-x-hidden space-y-6'
+          }
+        >
           {/* Notification Banner */}
           {toast && (
             <div
@@ -1096,68 +1214,69 @@ export default function App() {
             </div>
           )}
 
-          {/* Active Server Context Header Bar (Matching Edaca Header Greeting) */}
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2">
-            <div>
-              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-100">
-                {activeProfile.name}
-              </h1>
-              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-1">
-                <span>پنل چشمک نسخه ۴.۰</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono" dir="ltr">
-                  {activeProfile.panelUrl}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {activeProfile.mode === 'live'
-                    ? 'متصل به API زنده پنل ثنایی'
-                    : activeProfile.mode === 'json'
-                    ? 'بارگذاری شده از JSON دستی'
-                    : 'سرور نمونه آماده'}
-                </span>
+          {/* Active Server Context Header Bar */}
+          {activeSection !== 'bridge' && (
+            <div className="bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.06)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/60">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    {activeProfile.mode === 'live' ? 'API زنده' : activeProfile.mode === 'json' ? 'JSON دستی' : 'دمو'}
+                  </span>
+                  <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-100">
+                    {activeProfile.name}
+                  </h1>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <span>پنل {activeBrandName}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md text-[11px]" dir="ltr">
+                    {activeProfile.panelUrl}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRefreshActivePanel}
+                  disabled={isSyncing}
+                  className="px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 hover:bg-[#EEF4FF] hover:text-[#0061FF] dark:hover:bg-slate-800 rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-[#0061FF] ${isSyncing ? 'animate-spin' : ''}`} />
+                  {isSyncing ? 'در حال دریافت...' : 'بروزرسانی این‌باندها'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingProfile(activeProfile);
+                    setIsConnectModalOpen(true);
+                  }}
+                  className="px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 hover:bg-[#EEF4FF] hover:text-[#0061FF] dark:hover:bg-slate-800 rounded-xl transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-[#0061FF]" />
+                  ویرایش اتصال
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('manual-connect')}
+                  className="px-3.5 py-2 text-xs font-bold text-[#0061FF] dark:text-blue-400 bg-[#EEF4FF] dark:bg-blue-950/40 border border-[#CFE0FF] dark:border-blue-900/60 hover:bg-blue-100 dark:hover:bg-blue-950/70 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  اتصال دستی پنل
+                </button>
               </div>
             </div>
+          )}
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleRefreshActivePanel}
-                disabled={isSyncing}
-                className="px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 hover:bg-[#EEF4FF] dark:hover:bg-slate-800 rounded-xl transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 shadow-2xs"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-[#0061FF] ${isSyncing ? 'animate-spin' : ''}`} />
-                {isSyncing ? 'در حال دریافت از پنل...' : 'بروزرسانی این‌باندها'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingProfile(activeProfile);
-                  setIsConnectModalOpen(true);
-                }}
-                className="px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 hover:bg-[#EEF4FF] dark:hover:bg-slate-800 rounded-xl transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 shadow-2xs"
-              >
-                <Edit3 className="w-3.5 h-3.5 text-[#0061FF]" />
-                ویرایش اطلاعات اتصال
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveSection('manual-connect')}
-                className="px-3.5 py-2 text-xs font-bold text-[#0061FF] dark:text-blue-400 bg-[#EEF4FF] dark:bg-blue-950/40 border border-[#CFE0FF] dark:border-blue-900/60 hover:bg-blue-100 dark:hover:bg-blue-950/70 rounded-xl transition-colors whitespace-nowrap shrink-0"
-              >
-                ورود دستی مشخصات پنل ثنایی
-              </button>
-            </div>
-          </div>
-
-          {/* 4-Column KPI Summary Strip (Styled directly after Edaca Top Cards) */}
+          {/* 4-Column KPI Summary Strip (Only on Sanaei server views) */}
+          {activeSection !== 'bridge' && (
           <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {/* Card 1: Inbounds */}
-            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-4 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)]">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[0_6px_24px_-8px_rgba(15,23,42,0.06)] hover:-translate-y-0.5 hover:shadow-lg hover:shadow-blue-500/10 transition-all duration-200">
               <div className="flex items-center gap-3.5">
-                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] text-white flex items-center justify-center shadow-md shadow-blue-500/25 shrink-0">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] text-white flex items-center justify-center shadow-md shadow-blue-500/25 shrink-0">
                   <Network className="w-6 h-6" />
                 </div>
                 <div>
@@ -1174,16 +1293,16 @@ export default function App() {
                 </div>
                 <span className="text-slate-200 dark:text-slate-700">|</span>
                 <div>
-                  <span className="text-[#0061FF] dark:text-blue-400 font-semibold">غیرفعال: </span>
+                  <span className="text-slate-500 dark:text-slate-400 font-semibold">غیرفعال: </span>
                   <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{stats.totalInbounds - stats.activeInbounds}</span>
                 </div>
               </div>
             </div>
 
             {/* Card 2: Clients */}
-            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-4 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)]">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[0_6px_24px_-8px_rgba(15,23,42,0.06)] hover:-translate-y-0.5 hover:shadow-lg hover:shadow-indigo-500/10 transition-all duration-200">
               <div className="flex items-center gap-3.5">
-                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] text-white flex items-center justify-center shadow-md shadow-blue-500/25 shrink-0">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-500 text-white flex items-center justify-center shadow-md shadow-indigo-500/25 shrink-0">
                   <UserPlus className="w-6 h-6" />
                 </div>
                 <div>
@@ -1195,21 +1314,21 @@ export default function App() {
               </div>
               <div className="mt-3.5 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
                 <div>
-                  <span className="text-[#0061FF] dark:text-blue-400 font-semibold">فعال: </span>
+                  <span className="text-indigo-600 dark:text-indigo-400 font-semibold">فعال: </span>
                   <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{stats.enabledClients}</span>
                 </div>
                 <span className="text-slate-200 dark:text-slate-700">|</span>
                 <div>
-                  <span className="text-[#0061FF] dark:text-blue-400 font-semibold">آنلاین: </span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">آنلاین: </span>
                   <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{activeProfile.onlineEmails.length}</span>
                 </div>
               </div>
             </div>
 
             {/* Card 3: Traffic */}
-            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-4 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)]">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[0_6px_24px_-8px_rgba(15,23,42,0.06)] hover:-translate-y-0.5 hover:shadow-lg hover:shadow-emerald-500/10 transition-all duration-200">
               <div className="flex items-center gap-3.5">
-                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] text-white flex items-center justify-center shadow-md shadow-blue-500/25 shrink-0">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-md shadow-emerald-500/25 shrink-0">
                   <HardDrive className="w-6 h-6" />
                 </div>
                 <div>
@@ -1221,21 +1340,21 @@ export default function App() {
               </div>
               <div className="mt-3.5 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-mono" dir="ltr">
                 <div>
-                  <span className="text-[#0061FF] dark:text-blue-400 font-sans font-semibold">دانلود: </span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-sans font-semibold">دانلود: </span>
                   <span className="font-bold text-slate-800 dark:text-slate-200">{formatBytes(stats.totalDown)}</span>
                 </div>
                 <span className="text-slate-200 dark:text-slate-700">|</span>
                 <div>
-                  <span className="text-[#0061FF] dark:text-blue-400 font-sans font-semibold">آپلود: </span>
+                  <span className="text-teal-600 dark:text-teal-400 font-sans font-semibold">آپلود: </span>
                   <span className="font-bold text-slate-800 dark:text-slate-200">{formatBytes(stats.totalUp)}</span>
                 </div>
               </div>
             </div>
 
             {/* Card 4: Server Core */}
-            <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-4 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)]">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[0_6px_24px_-8px_rgba(15,23,42,0.06)] hover:-translate-y-0.5 hover:shadow-lg hover:shadow-sky-500/10 transition-all duration-200">
               <div className="flex items-center gap-3.5">
-                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] text-white flex items-center justify-center shadow-md shadow-blue-500/25 shrink-0">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-500 to-cyan-600 text-white flex items-center justify-center shadow-md shadow-sky-500/25 shrink-0">
                   <ShieldCheck className="w-6 h-6" />
                 </div>
                 <div className="min-w-0">
@@ -1247,17 +1366,18 @@ export default function App() {
               </div>
               <div className="mt-3.5 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
                 <div>
-                  <span className="text-[#0061FF] dark:text-blue-400 font-semibold">ادمین: </span>
+                  <span className="text-sky-600 dark:text-sky-400 font-semibold">ادمین: </span>
                   <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{activeProfile.username}</span>
                 </div>
                 <span className="text-slate-200 dark:text-slate-700">|</span>
                 <div>
-                  <span className="text-[#0061FF] dark:text-blue-400 font-semibold">نسخه: </span>
+                  <span className="text-sky-600 dark:text-sky-400 font-semibold">نسخه: </span>
                   <span className="font-mono font-bold text-slate-800 dark:text-slate-200">v4.0</span>
                 </div>
               </div>
             </div>
           </section>
+          )}
 
           {/* SECTION 1: INBOUNDS LIST & EXPANDABLE CLIENTS */}
           {activeSection === 'inbounds' && (
@@ -2109,8 +2229,27 @@ export default function App() {
           )}
 
           {/* SECTION 5: MOBILE APP BRIDGE (USERS, SIMULATOR, PROMPT & API DOCS) */}
+          {activeSection === 'support' && <SupportTelegramSection />}
+
           {activeSection === 'bridge' && (
-            <BridgeManagementView onRefreshPanel={handleRefreshActivePanel} />
+            <BridgeManagementView
+              onRefreshPanel={handleRefreshActivePanel}
+              brandName={activeBrandName}
+              onBrandNameChange={handleBrandNameChange}
+              requestedTab={bridgeTabRequest}
+              isDark={isDark}
+              onToggleDark={() => setIsDark(!isDark)}
+              onOpenChangePassword={() => setIsAdminPassModalOpen(true)}
+              onLogout={handleLogout}
+              onOpenAddPanel={() => {
+                setEditingProfile(null);
+                setIsConnectModalOpen(true);
+              }}
+              onOpenManualConnect={() => setActiveSection('manual-connect')}
+              onOpenServersList={() => setActiveSection('servers')}
+              connectedPanelsCount={profiles.length}
+              adminUsername={authSession.username}
+            />
           )}
         </main>
       </div>

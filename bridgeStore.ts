@@ -109,8 +109,6 @@ const DEFAULT_SETTINGS: BridgeSettings = {
   bankName: '',
   telegramBotToken: '',
   telegramAdminChatId: '',
-  supportTelegramId: '',
-  supportTelegramEnabled: true,
   plans: DEFAULT_PLANS,
   giftCodes: [
     {
@@ -202,7 +200,7 @@ class BridgeStoreManager {
           redeemedCodes: parsed.redeemedCodes || {},
           orders: parsed.orders || {},
           cardOrders: parsed.cardOrders || {},
-          resellers: this.normalizeResellers(parsed.resellers || {}),
+          resellers: parsed.resellers || {},
           resellerQuotaOrders: parsed.resellerQuotaOrders || {},
           resellerQuotaLogs: parsed.resellerQuotaLogs || [],
         };
@@ -682,7 +680,7 @@ class BridgeStoreManager {
   }
 
   toPublicReseller(r: ResellerAccount): PublicResellerAccount {
-    const { passwordHash: _ph, ...rest } = r;
+    const { passwordHash: _ph, telegramBotToken, ...rest } = r;
     const users = this.getResellerUsers(r.id);
     const activeSubs = users.filter((u) => u.subscription?.status === 'active').length;
     const quotaRemainingGB = Math.max(0, Number(((r.quotaTotalGB || 0) - (r.quotaUsedGB || 0)).toFixed(2)));
@@ -691,6 +689,7 @@ class BridgeStoreManager {
       quotaRemainingGB,
       usersCount: users.length,
       activeSubscriptionsCount: activeSubs,
+      telegramBotConfigured: Boolean(telegramBotToken && r.telegramAdminChatId),
     };
   }
 
@@ -701,44 +700,19 @@ class BridgeStoreManager {
       .map((r) => this.toPublicReseller(r));
   }
 
-  /** رکوردهای قدیمی نماینده‌ها را به ساختار فعلی تبدیل می‌کند (بدون از دست رفتن داده) */
-  private normalizeResellers(raw: Record<string, any>): Record<string, ResellerAccount> {
-    const out: Record<string, ResellerAccount> = {};
-    for (const [key, value] of Object.entries(raw || {})) {
-      if (!value || typeof value !== 'object') continue;
-      const r: any = { ...value };
-      const id = r.id || key;
-      const code = String(r.resellerCode || r.connectionCode || '').trim().toUpperCase();
-      out[key] = {
-        ...r,
-        id,
-        username: String(r.username || '').trim().toLowerCase(),
-        passwordHash: String(r.passwordHash || r.password || ''),
-        displayName: String(r.displayName || r.name || r.username || '').trim(),
-        brandName: String(r.brandName || r.displayName || r.name || r.username || '').trim(),
-        resellerCode: code,
-        status: r.status === 'suspended' || r.isActive === false ? 'suspended' : 'active',
-        quotaTotalGB:
-          Number(r.quotaTotalGB) > 0
-            ? Number(r.quotaTotalGB)
-            : Number(r.totalQuotaBytes) > 0
-              ? Number((Number(r.totalQuotaBytes) / 1073741824).toFixed(2))
-              : 0,
-        quotaUsedGB:
-          Number(r.quotaUsedGB) > 0
-            ? Number(r.quotaUsedGB)
-            : Number(r.usedQuotaBytes) > 0
-              ? Number((Number(r.usedQuotaBytes) / 1073741824).toFixed(2))
-              : 0,
-        pricePerGBTomans: Number(r.pricePerGBTomans) || 0,
-        notes: r.notes || '',
-        allowedInboundIds: Array.isArray(r.allowedInboundIds) ? r.allowedInboundIds : [],
-        plans: Array.isArray(r.plans) ? r.plans : [],
-        createdAt: Number(r.createdAt) || Date.now(),
-        updatedAt: Number(r.updatedAt) || Number(r.createdAt) || Date.now(),
-      } as ResellerAccount;
+  getActiveTelegramBotTokens(): string[] {
+    const tokens = new Set<string>();
+    const mainToken = String(this.data.settings.telegramBotToken || '').trim();
+    if (mainToken) tokens.add(mainToken);
+    if (this.data.resellers) {
+      for (const r of Object.values(this.data.resellers)) {
+        if (r.status === 'active' && r.telegramBotToken && r.telegramAdminChatId) {
+          const clean = String(r.telegramBotToken).trim();
+          if (clean) tokens.add(clean);
+        }
+      }
     }
-    return out;
+    return Array.from(tokens);
   }
 
   findResellerById(id: string): ResellerAccount | undefined {
@@ -749,17 +723,13 @@ class BridgeStoreManager {
   findResellerByUsername(username: string): ResellerAccount | undefined {
     if (!username || !this.data.resellers) return undefined;
     const clean = username.trim().toLowerCase();
-    return Object.values(this.data.resellers).find((r) =>
-      String(r?.username || '').trim().toLowerCase() === clean
-    );
+    return Object.values(this.data.resellers).find((r) => r.username.toLowerCase() === clean);
   }
 
   findResellerByCode(code: string): ResellerAccount | undefined {
     if (!code || !this.data.resellers) return undefined;
     const clean = code.trim().toUpperCase();
-    return Object.values(this.data.resellers).find((r) =>
-      String(r?.resellerCode || (r as any)?.connectionCode || '').trim().toUpperCase() === clean
-    );
+    return Object.values(this.data.resellers).find((r) => r.resellerCode.toUpperCase() === clean);
   }
 
   createReseller(payload: {
@@ -860,6 +830,34 @@ class BridgeStoreManager {
     r.updatedAt = Date.now();
     this.saveToDisk();
     return r.plans;
+  }
+
+  getResellerWalletPackages(resellerId: string): BridgeWalletPackage[] {
+    const r = this.findResellerById(resellerId);
+    if (r && Array.isArray(r.walletPackages) && r.walletPackages.length > 0) {
+      return r.walletPackages;
+    }
+    return this.getWalletPackages();
+  }
+
+  saveResellerWalletPackages(resellerId: string, packages: BridgeWalletPackage[]): BridgeWalletPackage[] {
+    const r = this.findResellerById(resellerId);
+    if (!r) return [];
+    r.walletPackages = packages;
+    r.updatedAt = Date.now();
+    this.saveToDisk();
+    return r.walletPackages;
+  }
+
+  getResellerCardOrders(resellerId: string): BridgeCardTransferOrder[] {
+    if (!this.data.cardOrders) return [];
+    return Object.values(this.data.cardOrders)
+      .filter((o) => {
+        if (o.resellerId) return o.resellerId === resellerId;
+        const user = this.findUserByIdOrEmail(o.userId || o.userEmail);
+        return Boolean(user && user.resellerId === resellerId);
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
   }
 
   private addResellerQuotaLog(item: Omit<ResellerQuotaLog, 'id' | 'createdAt'>): ResellerQuotaLog {

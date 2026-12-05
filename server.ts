@@ -803,11 +803,11 @@ function buildTelegramSupportLink(rawId: any): string {
 }
 
 /** آیدی پشتیبانی مؤثر: آیدی اختصاصی نماینده، وگرنه آیدی مدیر اصلی */
-function getSupportContactFor(reseller?: { supportTelegramId?: string } | null) {
-  const settings = bridgeStore.getSettings();
+function getSupportContactFor(reseller?: any) {
+  const settings: any = bridgeStore.getSettings();
   const enabled = settings.supportTelegramEnabled !== false;
   const adminId = enabled ? normalizeTelegramSupportId(settings.supportTelegramId) : '';
-  const resellerOwnId = normalizeTelegramSupportId(reseller?.supportTelegramId);
+  const resellerOwnId = normalizeTelegramSupportId((reseller as any)?.supportTelegramId);
   const telegramId = resellerOwnId || adminId;
   return {
     supportTelegramId: telegramId,
@@ -991,6 +991,8 @@ async function startServer() {
 
   app.get('/api/auth/status', (req, res) => {
     const cfg = getAdminAuthConfig();
+    const settings = bridgeStore.getSettings();
+    const adminBrandName = (settings.brandName || 'چشمک').trim() || 'چشمک';
     const { payload } = extractRequestAuth(req);
     let activeSession: any = null;
     if (payload) {
@@ -1011,6 +1013,7 @@ async function startServer() {
           role: 'admin',
           username: payload.username,
           displayName: payload.displayName,
+          brandName: adminBrandName,
         };
       }
     }
@@ -1020,6 +1023,7 @@ async function startServer() {
       defaultAdminUsername: cfg.adminUsername,
       envConfigured: cfg.envConfigured,
       authenticated: Boolean(activeSession),
+      brandName: activeSession?.brandName || adminBrandName,
       session: activeSession,
     });
   });
@@ -1053,6 +1057,7 @@ async function startServer() {
       displayName: 'مدیر کل سیستم',
     });
     setSessionCookie(req, res, token);
+    const adminBrandName = (bridgeStore.getSettings().brandName || 'چشمک').trim() || 'چشمک';
     res.json({
       success: true,
       message: 'حساب مدیر اصلی با موفقیت راه‌اندازی شد.',
@@ -1061,6 +1066,7 @@ async function startServer() {
         role: 'admin',
         username,
         displayName: 'مدیر کل سیستم',
+        brandName: adminBrandName,
       },
     });
   });
@@ -1086,6 +1092,7 @@ async function startServer() {
     const envUser = ((process.env.ADMIN_USERNAME || '').trim() || 'admin').toLowerCase();
     const settings = bridgeStore.getSettings();
 
+    const adminBrandName = (settings.brandName || 'چشمک').trim() || 'چشمک';
     if (envPass) {
       if (safeTimingEqual(username, envUser) && safeTimingEqual(password, envPass)) {
         const token = signSessionToken({
@@ -1094,8 +1101,10 @@ async function startServer() {
           displayName: 'مدیر کل سیستم',
         });
         setSessionCookie(req, res, token);
-        const session = { token, role: 'admin', username: envUser, displayName: 'مدیر کل سیستم' };
-        return res.json({ success: true, token, user: session, session });
+        return res.json({
+          success: true,
+          session: { token, role: 'admin', username: envUser, displayName: 'مدیر کل سیستم', brandName: adminBrandName },
+        });
       }
     } else {
       const storedAdminUser = (settings.adminUsername || 'admin').trim().toLowerCase();
@@ -1116,30 +1125,16 @@ async function startServer() {
           displayName: 'مدیر کل سیستم',
         });
         setSessionCookie(req, res, token);
-        const session = { token, role: 'admin', username: storedAdminUser, displayName: 'مدیر کل سیستم' };
-        return res.json({ success: true, token, user: session, session });
+        return res.json({
+          success: true,
+          session: { token, role: 'admin', username: storedAdminUser, displayName: 'مدیر کل سیستم', brandName: adminBrandName },
+        });
       }
     }
 
     // 2. Check Reseller credentials
     const reseller = bridgeStore.findResellerByUsername(username);
-    const legacyResellerPass = String((reseller as any)?.password || '');
-    let resellerPassOk = false;
-    if (reseller) {
-      if (reseller.passwordHash) {
-        resellerPassOk = verifyPasswordHash(password, reseller.passwordHash);
-      } else if (legacyResellerPass) {
-        resellerPassOk = safeTimingEqual(password, legacyResellerPass);
-        if (resellerPassOk) {
-          // ارتقای خودکار رمز قدیمی به هش امن
-          bridgeStore.updateReseller(reseller.id, {
-            passwordHash: hashPassword(password),
-            ...( { password: '' } as any),
-          });
-        }
-      }
-    }
-    if (reseller && resellerPassOk) {
+    if (reseller && verifyPasswordHash(password, reseller.passwordHash)) {
       if (reseller.status !== 'active') {
         return res.status(403).json({
           success: false,
@@ -1155,16 +1150,18 @@ async function startServer() {
         brandName: reseller.brandName,
       });
       setSessionCookie(req, res, token);
-      const session = {
-        token,
-        role: 'reseller',
-        username: reseller.username,
-        displayName: reseller.displayName,
-        resellerId: reseller.id,
-        resellerCode: reseller.resellerCode,
-        brandName: reseller.brandName,
-      };
-      return res.json({ success: true, token, user: session, session });
+      return res.json({
+        success: true,
+        session: {
+          token,
+          role: 'reseller',
+          username: reseller.username,
+          displayName: reseller.displayName,
+          resellerId: reseller.id,
+          resellerCode: reseller.resellerCode,
+          brandName: reseller.brandName,
+        },
+      });
     }
 
     return res.status(401).json({
@@ -1210,6 +1207,7 @@ async function startServer() {
         },
       });
     }
+    const adminBrandName = (bridgeStore.getSettings().brandName || 'چشمک').trim() || 'چشمک';
     const token = signSessionToken({
       role: 'admin',
       username: payload.username,
@@ -1223,6 +1221,7 @@ async function startServer() {
         role: 'admin',
         username: payload.username,
         displayName: payload.displayName,
+        brandName: adminBrandName,
       },
     });
   });
@@ -1525,7 +1524,29 @@ async function startServer() {
   // MOBILE APP BRIDGE API ENDPOINTS
   // ==========================================
 
-  // Public: آیدی پشتیبانی تلگرام برای پنل و اپلیکیشن‌ها
+  // Helper: Resolve reseller from request code OR user identifier query/body
+  function resolveUserOrReqReseller(req: express.Request, explicitIdentifier?: string) {
+    let reseller = resolveResellerFromRequest(req);
+    if (reseller) return reseller;
+    const rawId =
+      explicitIdentifier ||
+      req.query?.identifier ||
+      req.query?.email ||
+      req.query?.userId ||
+      req.body?.userId ||
+      req.body?.email ||
+      req.body?.userEmail ||
+      req.body?.identifier;
+    if (rawId) {
+      const u = bridgeStore.findUserByIdOrEmail(String(rawId));
+      if (u?.resellerId) {
+        reseller = bridgeStore.findResellerById(u.resellerId);
+      }
+    }
+    return reseller;
+  }
+
+  // Public: آیدی پشتیبانی تلگرام (برای پنل، پرتال نماینده و اپلیکیشن)
   app.get('/api/support/telegram', (req, res) => {
     const reseller = resolveResellerFromRequest(req);
     res.json({ success: true, ...getSupportContactFor(reseller || null) });
@@ -1533,30 +1554,51 @@ async function startServer() {
 
   // 0. App Branding & Reseller Context Check (Called on app startup)
   app.get('/api/bridge/app-config', (req, res) => {
-    const reseller = resolveResellerFromRequest(req);
+    const reseller = resolveUserOrReqReseller(req);
+    const settings = bridgeStore.getSettings();
+    const mainBrandName = (settings.brandName || 'چشمک').trim() || 'چشمک';
     if (reseller) {
       const pub = bridgeStore.toPublicReseller(reseller);
       const plans = bridgeStore.getResellerPlans(reseller.id);
+      const resellerBrand = (reseller.brandName || reseller.displayName || mainBrandName).trim();
       return res.json({
         success: true,
         isResellerApp: true,
         resellerCode: reseller.resellerCode,
-        brandName: reseller.brandName,
+        brandName: resellerBrand,
+        brand_name: resellerBrand,
+        appName: resellerBrand,
+        app_name: resellerBrand,
         resellerActive: reseller.status === 'active',
         quotaRemainingGB: pub.quotaRemainingGB,
         plans,
-        ...getSupportContactFor(reseller),
+        walletPackages: bridgeStore.getResellerWalletPackages(reseller.id),
+        cardToCard: {
+          enabled: reseller.cardToCardEnabled ?? true,
+          bankCardNumber: reseller.bankCardNumber || '',
+          bankCardOwner: reseller.bankCardOwner || '',
+          bankName: reseller.bankName || '',
+        },
       });
     }
     return res.json({
       success: true,
       isResellerApp: false,
       resellerCode: '',
-      brandName: 'چشمک VPN',
+      brandName: mainBrandName,
+      brand_name: mainBrandName,
+      appName: mainBrandName,
+      app_name: mainBrandName,
       resellerActive: true,
       quotaRemainingGB: null,
       plans: bridgeStore.getPlans(),
-      ...getSupportContactFor(null),
+      walletPackages: bridgeStore.getWalletPackages(),
+      cardToCard: {
+        enabled: settings.cardToCardEnabled ?? true,
+        bankCardNumber: settings.bankCardNumber || '',
+        bankCardOwner: settings.bankCardOwner || '',
+        bankName: settings.bankName || '',
+      },
     });
   });
 
@@ -1571,24 +1613,27 @@ async function startServer() {
         reseller = bridgeStore.findResellerById(u.resellerId);
       }
     }
+    const mainBrandName = (bridgeStore.getSettings().brandName || 'چشمک').trim() || 'چشمک';
     if (reseller) {
       const pub = bridgeStore.toPublicReseller(reseller);
       const plans = bridgeStore.getResellerPlans(reseller.id);
+      const resellerBrand = (reseller.brandName || reseller.displayName || mainBrandName).trim();
       return res.json({
         success: true,
         isResellerApp: true,
         resellerCode: reseller.resellerCode,
-        brandName: reseller.brandName,
+        brandName: resellerBrand,
+        appName: resellerBrand,
         resellerQuotaRemainingGB: pub.quotaRemainingGB,
         plans,
-        ...getSupportContactFor(reseller),
       });
     }
     res.json({
       success: true,
       isResellerApp: false,
+      brandName: mainBrandName,
+      appName: mainBrandName,
       plans: bridgeStore.getPlans(),
-      ...getSupportContactFor(null),
     });
   });
 
@@ -1703,8 +1748,7 @@ async function startServer() {
         hasActiveSubscription: isSubActive,
         availablePlans: userReseller ? bridgeStore.getResellerPlans(userReseller.id) : bridgeStore.getPlans(),
         resellerCode: userReseller?.resellerCode || '',
-        brandName: userReseller?.brandName || '',
-        ...getSupportContactFor(userReseller || null),
+        brandName: userReseller?.brandName || (bridgeStore.getSettings().brandName || 'چشمک').trim() || 'چشمک',
       });
     } catch (err: any) {
       res.status(500).json({
@@ -1744,7 +1788,6 @@ async function startServer() {
       configUri: isSubActive ? user.subscription?.configUri || '' : '',
       hasActiveSubscription: isSubActive,
       plans: bridgeStore.getPlans(),
-      ...getSupportContactFor(user.resellerId ? bridgeStore.findResellerById(user.resellerId) : null),
     });
   });
 
@@ -2218,7 +2261,6 @@ async function startServer() {
         success: true,
         servers: formatted,
         activeInboundId: activeInboundId ?? null,
-        ...getSupportContactFor(reseller || null),
       });
     } catch (err: any) {
       res.status(500).json({
@@ -2439,11 +2481,14 @@ async function startServer() {
     });
   });
 
-  // 15. Wallet: Get available token recharge packages
-  app.get('/api/bridge/wallet/packages', (_req, res) => {
+  // 15. Wallet: Get available token recharge packages (scoped to reseller if present)
+  app.get('/api/bridge/wallet/packages', (req, res) => {
+    const reseller = resolveUserOrReqReseller(req);
     res.json({
       success: true,
-      packages: bridgeStore.getWalletPackages(),
+      isResellerApp: Boolean(reseller),
+      resellerCode: reseller?.resellerCode || '',
+      packages: reseller ? bridgeStore.getResellerWalletPackages(reseller.id) : bridgeStore.getWalletPackages(),
     });
   });
 
@@ -2884,22 +2929,52 @@ async function startServer() {
       .replace(/>/g, '&gt;');
   }
 
+  // Helper: Resolve Telegram botToken + chatId + brand scope for a card order
+  function getTelegramCredentialsForCardOrder(order: any): {
+    botToken: string;
+    chatId: string;
+    isReseller: boolean;
+    reseller?: ReturnType<typeof bridgeStore.findResellerById>;
+  } {
+    if (order?.resellerId) {
+      const reseller = bridgeStore.findResellerById(order.resellerId);
+      return {
+        botToken: String(reseller?.telegramBotToken || '').trim(),
+        chatId: String(reseller?.telegramAdminChatId || '').trim(),
+        isReseller: true,
+        reseller,
+      };
+    }
+    const settings = bridgeStore.getSettings();
+    return {
+      botToken: String(settings.telegramBotToken || '').trim(),
+      chatId: String(settings.telegramAdminChatId || '').trim(),
+      isReseller: false,
+    };
+  }
+
   // Helper: Send notification to Telegram bot (Reliable raw multipart/form-data + fallback)
   async function sendTelegramCardNotification(order: any, imageBuffer?: Buffer): Promise<boolean> {
-    const settings = bridgeStore.getSettings();
-    const botToken = (settings.telegramBotToken || '').trim();
-    const chatId = (settings.telegramAdminChatId || '').trim();
+    const creds = getTelegramCredentialsForCardOrder(order);
+    const botToken = creds.botToken;
+    const chatId = creds.chatId;
 
     if (!botToken || !chatId) {
-      console.log('Telegram Bot Token or Admin Chat ID not set in bridgeStore, skipping Telegram notification.');
+      console.log(
+        creds.isReseller
+          ? `Reseller Telegram Bot Token or Admin Chat ID not set for ${order.resellerId}, skipping notification.`
+          : 'Telegram Bot Token or Admin Chat ID not set in bridgeStore, skipping Telegram notification.'
+      );
       return false;
     }
 
     // If imageBuffer wasn't passed, try loading from disk or from order.receiptImageBase64
     let finalImgBuffer: Buffer | undefined = imageBuffer;
     if (!finalImgBuffer || finalImgBuffer.length === 0) {
-      const diskPath = path.resolve(__dirname, 'public/uploads/receipts', `${order.id}.jpg`);
-      if (fs.existsSync(diskPath)) {
+      const safeOrderFileId = String(order.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      const receiptsRoot = path.resolve(__dirname, 'public/uploads/receipts');
+      const diskPath = path.resolve(receiptsRoot, `${safeOrderFileId}.jpg`);
+      if (diskPath.startsWith(receiptsRoot + path.sep) && fs.existsSync(diskPath)) {
         try {
           finalImgBuffer = fs.readFileSync(diskPath);
         } catch {}
@@ -2915,8 +2990,11 @@ async function startServer() {
     const safeEmail = escapeTgHtml(order.userEmail || order.userId || '-');
     const safeOrderId = escapeTgHtml(order.id);
     const safeNotes = order.userNotes ? escapeTgHtml(order.userNotes) : '';
+    const safeBrand = order.resellerBrandName || creds.reseller?.brandName
+      ? escapeTgHtml(order.resellerBrandName || creds.reseller?.brandName)
+      : '';
 
-    const caption = `💳 <b>رسید جدید پرداخت کارت به کارت</b>\n━━━━━━━━━━━━━━━━━━━━\n👤 <b>کاربر:</b> ${safeUser}\n📧 <b>ایمیل / شناسه:</b> <code>${safeEmail}</code>\n💎 <b>توکن درخواستی:</b> <b>${Number(order.tokens || 0).toLocaleString('fa-IR')} توکن</b>\n💰 <b>مبلغ فیش:</b> <b>${Number(order.amountTomans || 0).toLocaleString('fa-IR')} تومان</b>\n🆔 <b>کد سفارش:</b> <code>${safeOrderId}</code>\n⏰ <b>زمان ثبت:</b> ${new Date(order.createdAt || Date.now()).toLocaleDateString('fa-IR')} - ${new Date(order.createdAt || Date.now()).toLocaleTimeString('fa-IR')}\n${safeNotes ? `📝 <b>توضیح کاربر:</b> ${safeNotes}\n` : ''}━━━━━━━━━━━━━━━━━━━━\n⚠️ لطفاً پس از تطبیق واریز با گردش حساب بانکی، روی یکی از دکمه‌های زیر کلیک کنید:`;
+    const caption = `💳 <b>رسید جدید پرداخت کارت به کارت${safeBrand ? ` (${safeBrand})` : ''}</b>\n━━━━━━━━━━━━━━━━━━━━\n${safeBrand ? `🏢 <b>نمایندگی:</b> ${safeBrand}\n` : ''}👤 <b>کاربر:</b> ${safeUser}\n📧 <b>ایمیل / شناسه:</b> <code>${safeEmail}</code>\n💎 <b>توکن درخواستی:</b> <b>${Number(order.tokens || 0).toLocaleString('fa-IR')} توکن</b>\n💰 <b>مبلغ فیش:</b> <b>${Number(order.amountTomans || 0).toLocaleString('fa-IR')} تومان</b>\n🆔 <b>کد سفارش:</b> <code>${safeOrderId}</code>\n⏰ <b>زمان ثبت:</b> ${new Date(order.createdAt || Date.now()).toLocaleDateString('fa-IR')} - ${new Date(order.createdAt || Date.now()).toLocaleTimeString('fa-IR')}\n${safeNotes ? `📝 <b>توضیح کاربر:</b> ${safeNotes}\n` : ''}━━━━━━━━━━━━━━━━━━━━\n⚠️ لطفاً پس از تطبیق واریز با گردش حساب بانکی، روی یکی از دکمه‌های زیر کلیک کنید:`;
 
     const replyMarkup = {
       inline_keyboard: [
@@ -3006,14 +3084,14 @@ async function startServer() {
     }
   }
 
-  // Helper: Send any pending card orders that haven't been delivered to Telegram yet
+  // Helper: Send pending Main Admin card orders that haven't been delivered to Telegram yet
   async function flushPendingCardOrdersToTelegram() {
     try {
       const settings = bridgeStore.getSettings();
       if (!settings.telegramBotToken || !settings.telegramAdminChatId) return;
       const pendingOrders = bridgeStore
         .getAllCardOrders()
-        .filter((o) => o.status === 'pending' && !o.telegramMessageId);
+        .filter((o) => !o.resellerId && o.status === 'pending' && !o.telegramMessageId);
       for (const ord of pendingOrders) {
         await sendTelegramCardNotification(ord);
       }
@@ -3022,9 +3100,28 @@ async function startServer() {
     }
   }
 
-  // 24. Admin Settings: Update Zibal, Card-to-Card, Telegram, Sanaei Connection, Welcome Tokens, and Free Trial
+  // Helper: Send pending Reseller card orders to that reseller's Telegram bot
+  async function flushResellerCardOrdersToTelegram(resellerId: string) {
+    try {
+      const reseller = bridgeStore.findResellerById(resellerId);
+      if (!reseller?.telegramBotToken || !reseller?.telegramAdminChatId) return;
+      const pendingOrders = bridgeStore
+        .getResellerCardOrders(resellerId)
+        .filter((o) => o.status === 'pending' && !o.telegramMessageId);
+      for (const ord of pendingOrders) {
+        await sendTelegramCardNotification(ord);
+      }
+    } catch (e) {
+      console.warn('Error flushing reseller pending card orders to Telegram:', e);
+    }
+  }
+
+  // 24. Admin Settings: Update Brand Name, Zibal, Card-to-Card, Telegram, Sanaei Connection, Welcome Tokens, and Free Trial
   app.post('/api/bridge/admin/settings', (req, res) => {
     const {
+      brandName,
+      supportTelegramId,
+      supportTelegramEnabled,
       sanaeiPanelUrl,
       sanaeiWebBasePath,
       sanaeiUsername,
@@ -3045,11 +3142,9 @@ async function startServer() {
       bankCardOwner,
       bankName,
       telegramBotToken,
-       botToken,
+      botToken,
       telegramAdminChatId,
       adminChatId,
-      supportTelegramId,
-      supportTelegramEnabled,
       plans,
       walletPackages,
       giftCodes,
@@ -3057,15 +3152,23 @@ async function startServer() {
 
     const finalBotToken = telegramBotToken !== undefined ? telegramBotToken : botToken;
     const finalAdminChatId = telegramAdminChatId !== undefined ? telegramAdminChatId : adminChatId;
-    const finalSupportTelegramId =
-      supportTelegramId !== undefined ? normalizeTelegramSupportId(supportTelegramId) : undefined;
 
     const parsedWelcomeTokens = welcomeTokens !== undefined ? Math.max(0, Number(welcomeTokens)) : undefined;
     const parsedTrialGB = freeTrialTrafficGB !== undefined ? Math.max(0, Number(freeTrialTrafficGB)) : undefined;
     const parsedTrialDays = freeTrialDays !== undefined ? Math.max(1, Number(freeTrialDays)) : undefined;
     const clearingSanaei = sanaeiPanelUrl !== undefined && String(sanaeiPanelUrl).trim() === '';
+    const cleanBrandName =
+      brandName !== undefined ? (String(brandName).trim().slice(0, 60) || 'چشمک') : undefined;
+
+    const finalSupportTelegramId =
+      supportTelegramId !== undefined ? normalizeTelegramSupportId(supportTelegramId) : undefined;
 
     const updated = bridgeStore.updateSettings({
+      ...(cleanBrandName !== undefined ? { brandName: cleanBrandName } : {}),
+      ...(finalSupportTelegramId !== undefined ? { supportTelegramId: finalSupportTelegramId } : {}),
+      ...(supportTelegramEnabled !== undefined
+        ? { supportTelegramEnabled: Boolean(supportTelegramEnabled) }
+        : {}),
       ...(sanaeiPanelUrl !== undefined ? { sanaeiPanelUrl: String(sanaeiPanelUrl).trim() } : {}),
       ...(sanaeiWebBasePath !== undefined ? { sanaeiWebBasePath: String(sanaeiWebBasePath).trim() } : {}),
       ...(sanaeiUsername !== undefined ? { sanaeiUsername: String(sanaeiUsername).trim() } : {}),
@@ -3096,8 +3199,6 @@ async function startServer() {
       ...(bankName !== undefined ? { bankName: String(bankName).trim() } : {}),
       ...(finalBotToken !== undefined ? { telegramBotToken: String(finalBotToken).trim() } : {}),
       ...(finalAdminChatId !== undefined ? { telegramAdminChatId: String(finalAdminChatId).trim() } : {}),
-      ...(finalSupportTelegramId !== undefined ? { supportTelegramId: finalSupportTelegramId } : {}),
-      ...(supportTelegramEnabled !== undefined ? { supportTelegramEnabled: Boolean(supportTelegramEnabled) } : {}),
       ...(Array.isArray(plans) ? { plans } : {}),
       ...(Array.isArray(walletPackages) ? { walletPackages } : {}),
       ...(Array.isArray(giftCodes) ? { giftCodes } : {}),
@@ -3123,11 +3224,36 @@ async function startServer() {
     res.json({ success: true, settings: sanitizePublicSettings(updated) });
   });
 
-  // 25. Payment Methods Endpoint (Both Zibal and Card to Card)
+  // 25. Payment Methods Endpoint (Scoped to Reseller if resellerCode or reseller user identifier is provided)
   app.get('/api/bridge/payment/methods', (req, res) => {
+    const reseller = resolveUserOrReqReseller(req);
+    if (reseller) {
+      return res.json({
+        success: true,
+        isResellerApp: true,
+        resellerCode: reseller.resellerCode,
+        brandName: reseller.brandName,
+        packages: bridgeStore.getResellerWalletPackages(reseller.id),
+        zibal: {
+          enabled: false,
+          merchantConfigured: false,
+        },
+        cardToCard: {
+          enabled: reseller.cardToCardEnabled ?? true,
+          bankCardNumber: reseller.bankCardNumber || '',
+          bankCardOwner: reseller.bankCardOwner || '',
+          bankName: reseller.bankName || '',
+        },
+        telegramBotConfigured: Boolean(reseller.telegramBotToken && reseller.telegramAdminChatId),
+      });
+    }
+
     const settings = bridgeStore.getSettings();
+    const mainBrandName = (settings.brandName || 'چشمک').trim() || 'چشمک';
     res.json({
       success: true,
+      isResellerApp: false,
+      brandName: mainBrandName,
       packages: bridgeStore.getWalletPackages(),
       zibal: {
         enabled: settings.zibalEnabled ?? true,
@@ -3143,21 +3269,49 @@ async function startServer() {
     });
   });
 
-  // Helper: Telegram Bot Callback Handler (used by both Long Polling and Webhook)
-  async function handleTelegramCallbackQuery(cb: any) {
-    const settings = bridgeStore.getSettings();
-    const botToken = settings.telegramBotToken?.trim();
-    if (!botToken) return;
+  // Helper: Edit Telegram message caption/text after review on web panel
+  async function editTelegramOrderStatusMessage(order: any, statusHtml: string) {
+    if (!order?.telegramMessageId) return;
+    const creds = getTelegramCredentialsForCardOrder(order);
+    if (!creds.botToken || !creds.chatId) return;
+    try {
+      await fetch(`https://api.telegram.org/bot${creds.botToken}/editMessageCaption`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: creds.chatId,
+          message_id: order.telegramMessageId,
+          caption: statusHtml,
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: [] },
+        }),
+      });
+    } catch (e) {
+      console.warn('Could not update telegram message on review:', e);
+    }
+  }
 
+  // Helper: Telegram Bot Callback Handler (used by Long Polling and Webhook across Main Admin & Reseller bots)
+  async function handleTelegramCallbackQuery(cb: any, sourceBotToken?: string) {
     const data = String(cb.data || '');
     const cbId = cb.id;
-    const chatId = cb.message?.chat?.id;
+    const chatId = cb.message?.chat?.id !== undefined ? String(cb.message.chat.id).trim() : '';
     const messageId = cb.message?.message_id;
     const isPhoto = !!cb.message?.photo;
 
+    const isApprove = data.startsWith('c2c_approve:');
+    const isReject = data.startsWith('c2c_reject:');
+    if (!isApprove && !isReject) return;
+
+    const orderId = data.replace(/^c2c_(approve|reject):/, '').trim();
+    const order = bridgeStore.getCardOrder(orderId);
+    const creds = order ? getTelegramCredentialsForCardOrder(order) : getTelegramCredentialsForCardOrder(null);
+    const activeToken = (sourceBotToken || creds.botToken || '').trim();
+    if (!activeToken) return;
+
     const answerCb = async (text: string, showAlert = false) => {
       try {
-        await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+        await fetch(`https://api.telegram.org/bot${activeToken}/answerCallbackQuery`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ callback_query_id: cbId, text, show_alert: showAlert }),
@@ -3167,6 +3321,25 @@ async function startServer() {
       }
     };
 
+    if (!order) {
+      await answerCb('سفارش یافت نشد.', true);
+      return;
+    }
+
+    // Strict multi-tenant ownership check: callback must come from the order owner's bot & chat ID
+    if (!creds.botToken || !creds.chatId) {
+      await answerCb('تنظیمات ربات تلگرام این سفارش ناقص است.', true);
+      return;
+    }
+    if (sourceBotToken && !safeTimingEqual(sourceBotToken, creds.botToken)) {
+      await answerCb('این سفارش متعلق به ربات دیگری است.', true);
+      return;
+    }
+    if (!chatId || !safeTimingEqual(chatId, creds.chatId)) {
+      await answerCb('دسترسی تایید برای این چت مجاز نیست.', true);
+      return;
+    }
+
     const updateMsg = async (statusText: string) => {
       if (!chatId || !messageId) return;
       try {
@@ -3175,7 +3348,7 @@ async function startServer() {
         const endpoint = isPhoto ? 'editMessageCaption' : 'editMessageText';
         const bodyKey = isPhoto ? 'caption' : 'text';
 
-        await fetch(`https://api.telegram.org/bot${botToken}/${endpoint}`, {
+        await fetch(`https://api.telegram.org/bot${activeToken}/${endpoint}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3191,63 +3364,71 @@ async function startServer() {
       }
     };
 
-    if (data.startsWith('c2c_approve:')) {
-      const orderId = data.replace('c2c_approve:', '').trim();
+    const actorLabel = creds.isReseller ? 'نماینده' : 'ادمین';
+    if (isApprove) {
       const res = bridgeStore.approveCardOrder(orderId);
       if (res.success) {
-        await answerCb(`✅ سفارش ${orderId} با موفقیت تایید و ${res.order?.tokens} توکن شارژ گردید!`, false);
-        await updateMsg(`━━━━━━━━━━━━━━━━━━━━\n✅ <b>وضعیت: توسط ادمین در تلگرام تایید و شارژ شد!</b>\n⏰ زمان: ${new Date().toLocaleTimeString('fa-IR')}`);
+        await answerCb(`✅ سفارش ${orderId} تایید و ${res.order?.tokens} توکن شارژ گردید!`, false);
+        await updateMsg(`━━━━━━━━━━━━━━━━━━━━\n✅ <b>وضعیت: توسط ${actorLabel} در تلگرام تایید و شارژ شد!</b>\n⏰ زمان: ${new Date().toLocaleTimeString('fa-IR')}`);
       } else {
         await answerCb(res.message || 'خطا در تایید سفارش', true);
       }
-    } else if (data.startsWith('c2c_reject:')) {
-      const orderId = data.replace('c2c_reject:', '').trim();
+    } else if (isReject) {
       const res = bridgeStore.rejectCardOrder(orderId, 'رسید نامعتبر است یا وجه به حساب واریز نشده است.');
       if (res.success) {
         await answerCb(`❌ سفارش ${orderId} رد شد.`, false);
-        await updateMsg(`━━━━━━━━━━━━━━━━━━━━\n❌ <b>وضعیت: توسط ادمین در تلگرام رد شد!</b>\n⏰ زمان: ${new Date().toLocaleTimeString('fa-IR')}`);
+        await updateMsg(`━━━━━━━━━━━━━━━━━━━━\n❌ <b>وضعیت: توسط ${actorLabel} در تلگرام رد شد!</b>\n⏰ زمان: ${new Date().toLocaleTimeString('fa-IR')}`);
       } else {
         await answerCb(res.message || 'خطا در رد سفارش', true);
       }
     }
   }
 
-  // Telegram Long Polling Background Loop
+  // Telegram Long Polling Background Loop (Polls Main Admin + Active Reseller Bots)
   let isPollingRunning = false;
   async function runTelegramPollingLoop() {
     if (isPollingRunning) return;
     isPollingRunning = true;
-    let offset = 0;
+    const botOffsets = new Map<string, number>();
 
     while (true) {
       try {
-        const settings = bridgeStore.getSettings();
-        const botToken = settings.telegramBotToken?.trim();
+        const tokens = bridgeStore.getActiveTelegramBotTokens();
 
-        if (!botToken) {
+        if (tokens.length === 0) {
           await new Promise((r) => setTimeout(r, 4000));
           continue;
         }
 
-        const resp = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?offset=${offset}&timeout=15`, {
-          signal: AbortSignal.timeout(20000),
-        });
+        const timeoutSec = tokens.length === 1 ? 15 : 5;
+        await Promise.all(
+          tokens.map(async (botToken) => {
+            try {
+              const currentOffset = botOffsets.get(botToken) || 0;
+              const resp = await fetch(
+                `https://api.telegram.org/bot${botToken}/getUpdates?offset=${currentOffset}&timeout=${timeoutSec}`,
+                { signal: AbortSignal.timeout((timeoutSec + 5) * 1000) }
+              );
+              if (!resp.ok) return;
+              const data = (await resp.json()) as any;
+              if (data?.ok && Array.isArray(data.result)) {
+                let nextOffset = currentOffset;
+                for (const update of data.result) {
+                  nextOffset = Math.max(nextOffset, update.update_id + 1);
+                  if (update.callback_query) {
+                    await handleTelegramCallbackQuery(update.callback_query, botToken);
+                  }
+                }
+                botOffsets.set(botToken, nextOffset);
+              }
+            } catch {}
+          })
+        );
 
-        if (!resp.ok) {
-          await new Promise((r) => setTimeout(r, 5000));
-          continue;
+        if (tokens.length > 1) {
+          await new Promise((r) => setTimeout(r, 800));
         }
-
-        const data = (await resp.json()) as any;
-        if (data?.ok && Array.isArray(data.result)) {
-          for (const update of data.result) {
-            offset = Math.max(offset, update.update_id + 1);
-            if (update.callback_query) {
-              await handleTelegramCallbackQuery(update.callback_query);
-            }
-          }
-        }
-      } catch (err: any) {
+      } catch {
         await new Promise((r) => setTimeout(r, 4000));
       }
     }
@@ -3256,7 +3437,7 @@ async function startServer() {
   // Start polling in background
   runTelegramPollingLoop().catch((err) => console.error('Telegram loop error:', err));
 
-  // 26. Card-to-Card: Submit Order & Receipt Photo (Supports both /card-transfer/submit and /payment/card-to-card/submit)
+  // 26. Card-to-Card: Submit Order & Receipt Photo (Scoped cleanly to Reseller or Main Admin)
   app.post(['/api/bridge/card-transfer/submit', '/api/bridge/payment/card-to-card/submit'], async (req, res) => {
     try {
       const {
@@ -3280,16 +3461,43 @@ async function startServer() {
         return res.status(400).json({ success: false, message: 'شناسه کاربر (userId یا email) الزامی است.' });
       }
 
+      const reqReseller = resolveResellerFromRequest(req);
       let user = bridgeStore.findUserByIdOrEmail(String(targetIdentifier));
       if (!user) {
-        user = bridgeStore.createUser({ email: String(targetIdentifier) });
+        user = bridgeStore.createUser({
+          email: String(targetIdentifier),
+          resellerId: reqReseller?.id,
+          resellerCode: reqReseller?.resellerCode,
+        });
+      } else if (!user.resellerId && reqReseller) {
+        user.resellerId = reqReseller.id;
+        user.resellerCode = reqReseller.resellerCode;
+        bridgeStore.updateUser(user);
+      }
+
+      const activeReseller = user.resellerId
+        ? bridgeStore.findResellerById(user.resellerId)
+        : reqReseller;
+
+      if (activeReseller) {
+        if (activeReseller.status !== 'active') {
+          return res.status(403).json({ success: false, message: 'حساب نمایندگی در حال حاضر غیرفعال است.' });
+        }
+        if (activeReseller.cardToCardEnabled === false) {
+          return res.status(400).json({ success: false, message: 'پرداخت کارت به کارت توسط نماینده غیرفعال شده است.' });
+        }
+      } else if (bridgeStore.getSettings().cardToCardEnabled === false) {
+        return res.status(400).json({ success: false, message: 'پرداخت کارت به کارت در حال حاضر غیرفعال است.' });
       }
 
       let tokens = 100;
       let amountTomans = 10000;
 
       if (packageId) {
-        const pack = bridgeStore.getWalletPackageById(packageId);
+        const pkgList = activeReseller
+          ? bridgeStore.getResellerWalletPackages(activeReseller.id)
+          : bridgeStore.getWalletPackages();
+        const pack = pkgList.find((p) => p.id === packageId) || bridgeStore.getWalletPackageById(packageId);
         if (pack) {
           tokens = pack.tokens + (pack.bonusTokens || 0);
           amountTomans = pack.priceTomans;
@@ -3320,7 +3528,9 @@ async function startServer() {
             fs.mkdirSync(uploadDir, { recursive: true });
           }
           const filePath = path.resolve(uploadDir, fileName);
-          fs.writeFileSync(filePath, imgBuffer);
+          if (filePath.startsWith(uploadDir + path.sep)) {
+            fs.writeFileSync(filePath, imgBuffer);
+          }
           const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
           const host = req.get('host') || 'localhost:3000';
           receiptImageUrl = `${proto}://${host}/uploads/receipts/${fileName}`;
@@ -3343,10 +3553,12 @@ async function startServer() {
         receiptImageUrl: receiptImageUrl || storedBase64DataUri || '',
         userNotes: userNotes ? String(userNotes).trim() : '',
         status: 'pending',
+        resellerId: activeReseller?.id,
+        resellerCode: activeReseller?.resellerCode,
+        resellerBrandName: activeReseller?.brandName,
         createdAt: Date.now(),
       });
 
-      // Await sending alert to Telegram bot so we know immediately if it succeeded
       const telegramSent = await sendTelegramCardNotification(order, imgBuffer);
 
       res.json({
@@ -3354,7 +3566,9 @@ async function startServer() {
         orderId,
         order,
         telegramSent,
-        message: 'رسید پرداخت با موفقیت ارسال شد و در صف تایید مدیریت قرار گرفت.',
+        message: activeReseller
+          ? `رسید پرداخت با موفقیت برای مدیریت «${activeReseller.brandName}» ارسال شد و پس از تایید، توکن شارژ می‌شود.`
+          : 'رسید پرداخت با موفقیت ارسال شد و در صف تایید مدیریت قرار گرفت.',
       });
     } catch (err: any) {
       console.error('Error submitting card transfer:', err);
@@ -3418,48 +3632,20 @@ async function startServer() {
 
     if (action === 'approve') {
       const result = bridgeStore.approveCardOrder(orderId);
-      if (result.success && result.order?.telegramMessageId) {
-        const settings = bridgeStore.getSettings();
-        if (settings.telegramBotToken && settings.telegramAdminChatId) {
-          try {
-            await fetch(`https://api.telegram.org/bot${settings.telegramBotToken}/editMessageCaption`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                chat_id: settings.telegramAdminChatId,
-                message_id: result.order.telegramMessageId,
-                caption: `✅ <b>تایید شد:</b> این سفارش توسط پنل مدیریت وب تایید و ${result.order.tokens} توکن به حساب کاربر شارژ شد.\n⏰ زمان تایید: ${new Date().toLocaleTimeString('fa-IR')}`,
-                parse_mode: 'HTML',
-                reply_markup: { inline_keyboard: [] },
-              }),
-            });
-          } catch (e) {
-            console.warn('Could not update telegram on web approval:', e);
-          }
-        }
+      if (result.success && result.order) {
+        await editTelegramOrderStatusMessage(
+          result.order,
+          `✅ <b>تایید شد:</b> این سفارش توسط پنل مدیریت وب تایید و ${result.order.tokens} توکن به حساب کاربر شارژ شد.\n⏰ زمان تایید: ${new Date().toLocaleTimeString('fa-IR')}`
+        );
       }
       return res.json(result);
     } else if (action === 'reject') {
       const result = bridgeStore.rejectCardOrder(orderId, rejectionReason);
-      if (result.success && result.order?.telegramMessageId) {
-        const settings = bridgeStore.getSettings();
-        if (settings.telegramBotToken && settings.telegramAdminChatId) {
-          try {
-            await fetch(`https://api.telegram.org/bot${settings.telegramBotToken}/editMessageCaption`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                chat_id: settings.telegramAdminChatId,
-                message_id: result.order.telegramMessageId,
-                caption: `❌ <b>رد شد:</b> این سفارش توسط پنل مدیریت وب رد گردید.\nعلت: ${rejectionReason || 'عدم تطابق فیش'}`,
-                parse_mode: 'HTML',
-                reply_markup: { inline_keyboard: [] },
-              }),
-            });
-          } catch (e) {
-            console.warn('Could not update telegram on web rejection:', e);
-          }
-        }
+      if (result.success && result.order) {
+        await editTelegramOrderStatusMessage(
+          result.order,
+          `❌ <b>رد شد:</b> این سفارش توسط پنل مدیریت وب رد گردید.\nعلت: ${escapeTgHtml(rejectionReason || 'عدم تطابق فیش')}`
+        );
       }
       return res.json(result);
     } else {
@@ -3777,14 +3963,203 @@ async function startServer() {
     });
   });
 
+  function escapeAndroidXmlString(val: string): string {
+    return String(val || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, "\\'");
+  }
+
+  function replaceCheshmakBrandInText(content: string, brandName: string): { updated: string; changed: boolean } {
+    const cleanBrand = String(brandName || '').trim();
+    if (!cleanBrand) return { updated: content, changed: false };
+    let next = content;
+    const patterns: RegExp[] = [
+      /VPN[\u200c\s]*چشمک/gi,
+      /چشمک[\u200c\s]*VPN/gi,
+      /وی[\u200c\s]*پی[\u200c\s]*ان[\u200c\s]+چشمک/g,
+      /چشمک[\u200c\s]+وی[\u200c\s]*پی[\u200c\s]*ان/g,
+      /اپلیکیشن[\u200c\s]+چشمک/g,
+      /پنل[\u200c\s]+چشمک/g,
+      /چشمک/g,
+      /Cheshmak[\s_-]*VPN/gi,
+      /VPN[\s_-]*Cheshmak/gi,
+      /Cheshmak\s*Panel/gi,
+    ];
+    for (const rx of patterns) {
+      next = next.replace(rx, cleanBrand);
+    }
+    return { updated: next, changed: next !== content };
+  }
+
+  function applyWhiteLabelBrandingToDecodedApk(opts: {
+    workDir: string;
+    targetServerUrl: string;
+    brandName: string;
+    resellerCode?: string;
+  }) {
+    const cleanBrand = (opts.brandName || 'چشمک').trim() || 'چشمک';
+    const cleanCode = (opts.resellerCode || '').trim();
+    const assetsDir = path.resolve(opts.workDir, 'assets');
+    const configJsonPath = path.resolve(assetsDir, 'config.json');
+    if (!fs.existsSync(assetsDir)) {
+      fs.mkdirSync(assetsDir, { recursive: true });
+    }
+
+    let configData: Record<string, any> = {};
+    if (fs.existsSync(configJsonPath)) {
+      try {
+        configData = JSON.parse(fs.readFileSync(configJsonPath, 'utf-8'));
+      } catch {
+        configData = {};
+      }
+    }
+    configData.bridge_server_url = opts.targetServerUrl;
+    configData.reseller_code = cleanCode;
+    configData.brand_name = cleanBrand;
+    configData.brandName = cleanBrand;
+    configData.app_name = cleanBrand;
+    configData.appName = cleanBrand;
+    fs.writeFileSync(configJsonPath, JSON.stringify(configData, null, 2), 'utf-8');
+    broadcastApkLog(`[OK] Updated assets/config.json -> ${JSON.stringify(configData)}`);
+
+    // Walk text/web/bundle files in assets/ to replace any hardcoded "چشمک" / "VPN چشمک" strings
+    const textExts = new Set(['.json', '.js', '.html', '.htm', '.css', '.txt', '.xml', '.svg']);
+    let patchedAssetsCount = 0;
+    const walkAssets = (dir: string) => {
+      if (!fs.existsSync(dir)) return;
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkAssets(fullPath);
+        } else if (entry.isFile() && fullPath !== configJsonPath) {
+          const ext = path.extname(entry.name).toLowerCase();
+          if (!textExts.has(ext)) continue;
+          try {
+            const st = fs.statSync(fullPath);
+            if (st.size > 8 * 1024 * 1024) continue;
+            const raw = fs.readFileSync(fullPath, 'utf-8');
+            const { updated, changed } = replaceCheshmakBrandInText(raw, cleanBrand);
+            if (changed) {
+              fs.writeFileSync(fullPath, updated, 'utf-8');
+              patchedAssetsCount++;
+            }
+          } catch {}
+        }
+      }
+    };
+    walkAssets(assetsDir);
+    if (patchedAssetsCount > 0) {
+      broadcastApkLog(`[BRANDING] Rebranded ${patchedAssetsCount} asset file(s) with brand "${cleanBrand}".`);
+    }
+
+    // If resources were decoded (res/values*/strings.xml and AndroidManifest.xml), rebrand app_name & strings
+    const resDir = path.resolve(opts.workDir, 'res');
+    const escapedXmlBrand = escapeAndroidXmlString(cleanBrand);
+    if (fs.existsSync(resDir)) {
+      try {
+        const resEntries = fs.readdirSync(resDir, { withFileTypes: true });
+        for (const entry of resEntries) {
+          if (!entry.isDirectory() || !entry.name.startsWith('values')) continue;
+          const stringsXmlPath = path.join(resDir, entry.name, 'strings.xml');
+          if (!fs.existsSync(stringsXmlPath)) continue;
+          let xml = fs.readFileSync(stringsXmlPath, 'utf-8');
+          const origXml = xml;
+          xml = xml.replace(
+            /(<string\s+name="app_name"[^>]*>)([\s\S]*?)(<\/string>)/g,
+            `$1${escapedXmlBrand}$3`
+          );
+          xml = xml.replace(
+            /(<string\s+name="[^"]*"[^>]*>)([\s\S]*?)(<\/string>)/g,
+            (_match, openTag, innerText, closeTag) => {
+              const { updated } = replaceCheshmakBrandInText(innerText, escapedXmlBrand);
+              return `${openTag}${updated}${closeTag}`;
+            }
+          );
+          if (xml !== origXml) {
+            fs.writeFileSync(stringsXmlPath, xml, 'utf-8');
+            broadcastApkLog(`[BRANDING] Updated Android resource ${entry.name}/strings.xml -> "${cleanBrand}"`);
+          }
+        }
+      } catch (resErr: any) {
+        broadcastApkLog(`[WARN] Resource strings.xml patch skipped: ${resErr?.message || ''}`);
+      }
+    }
+
+    const manifestPath = path.resolve(opts.workDir, 'AndroidManifest.xml');
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const rawManifest = fs.readFileSync(manifestPath, 'utf-8');
+        if (rawManifest.includes('<?xml') || rawManifest.includes('<manifest')) {
+          const updatedManifest = rawManifest.replace(
+            /android:label="([^"]*(?:چشمک|Cheshmak)[^"]*)"/gi,
+            `android:label="${escapedXmlBrand}"`
+          );
+          if (updatedManifest !== rawManifest) {
+            fs.writeFileSync(manifestPath, updatedManifest, 'utf-8');
+            broadcastApkLog(`[BRANDING] Updated AndroidManifest.xml android:label -> "${cleanBrand}"`);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  async function decodeRebrandAndRepackageApk(opts: {
+    sourceApk: string;
+    workDir: string;
+    unsignedPath: string;
+    targetServerUrl: string;
+    brandName: string;
+    resellerCode?: string;
+  }) {
+    // Attempt 1: Decode resources + assets (no DEX smali -s) so strings.xml & app_name are rebranded too
+    try {
+      broadcastApkLog(
+        `[STEP 1/4] Extracting APK resources & assets for full White-Label rebranding ("${opts.brandName}")...`
+      );
+      await runSpawnAsync(`rm -rf "${opts.workDir}" "${opts.unsignedPath}"`);
+      await runSpawnAsync(`apktool d -s -f "${opts.sourceApk}" -o "${opts.workDir}"`);
+      broadcastApkLog(
+        `[STEP 2/4] Injecting serverUrl (${opts.targetServerUrl}) & replacing all "چشمک" texts with "${opts.brandName}"...`
+      );
+      applyWhiteLabelBrandingToDecodedApk(opts);
+      broadcastApkLog('[STEP 3/4] Repackaging rebranded APK with apktool b -c...');
+      await runSpawnAsync(`apktool b -c "${opts.workDir}" -o "${opts.unsignedPath}"`);
+      if (fs.existsSync(opts.unsignedPath)) {
+        return;
+      }
+    } catch (fullDecodeErr: any) {
+      broadcastApkLog(
+        `[FALLBACK] Full resource recompile failed (${fullDecodeErr?.message || 'aapt2 error'}), falling back to fast asset-only mode (apktool d -s -r -f)...`
+      );
+    }
+
+    // Attempt 2 (Fallback): Fast asset-only decode (-s -r) which never fails on custom resource tables
+    await runSpawnAsync(`rm -rf "${opts.workDir}" "${opts.unsignedPath}"`);
+    await runSpawnAsync(`apktool d -s -r -f "${opts.sourceApk}" -o "${opts.workDir}"`);
+    applyWhiteLabelBrandingToDecodedApk(opts);
+    await runSpawnAsync(`apktool b -c "${opts.workDir}" -o "${opts.unsignedPath}"`);
+  }
+
   // Build Customized White-Label APK (using child_process.spawn + live SSE streaming)
   app.post('/api/bridge/admin/build-apk', async (req, res) => {
     req.setTimeout(600000);
     res.setTimeout(600000);
 
+    if (req.body?.brandName !== undefined && String(req.body.brandName).trim()) {
+      bridgeStore.updateSettings({
+        brandName: String(req.body.brandName).trim().slice(0, 60),
+      });
+    }
+    const currentSettings = bridgeStore.getSettings();
+    const targetBrandName = (currentSettings.brandName || 'چشمک').trim() || 'چشمک';
+
     recentApkLogs = [];
     broadcastApkLog('============================================================');
-    broadcastApkLog('[INFO] Starting White-Label Custom APK Build Pipeline...');
+    broadcastApkLog(`[INFO] Starting White-Label Custom APK Build Pipeline (Brand: ${targetBrandName})...`);
     broadcastApkLog('[INFO] Java Memory Limit: export _JAVA_OPTIONS="-Xmx1024m"');
 
     try {
@@ -3852,35 +4227,15 @@ async function startServer() {
           ? String(req.body.serverUrl).trim().replace(/\/+$/, '')
           : detectedServerUrl;
 
-      // 1. Clean temp folders & fast-extract base.apk (-s no sources, -r no resources)
-      broadcastApkLog('[STEP 1/4] Cleaning temporary build directories & extracting assets with apktool d -s -r -f...');
       await runSpawnAsync('rm -rf /tmp/apk_build /tmp/unsigned.apk /tmp/aligned.apk');
-      await runSpawnAsync(`apktool d -s -r -f "${baseApkPath}" -o /tmp/apk_build`);
-
-      // 2. Inject Server URL into /tmp/apk_build/assets/config.json
-      broadcastApkLog(`[STEP 2/4] Injecting bridge_server_url (${targetServerUrl}) into assets/config.json...`);
-      const assetsDir = '/tmp/apk_build/assets';
-      const configJsonPath = path.join(assetsDir, 'config.json');
-      if (!fs.existsSync(assetsDir)) {
-        fs.mkdirSync(assetsDir, { recursive: true });
-      }
-
-      let configData: Record<string, any> = {};
-      if (fs.existsSync(configJsonPath)) {
-        try {
-          const rawConfig = fs.readFileSync(configJsonPath, 'utf-8');
-          configData = JSON.parse(rawConfig);
-        } catch {
-          configData = {};
-        }
-      }
-      configData.bridge_server_url = targetServerUrl;
-      fs.writeFileSync(configJsonPath, JSON.stringify(configData, null, 2), 'utf-8');
-      broadcastApkLog(`[OK] Updated ${configJsonPath} -> ${JSON.stringify(configData)}`);
-
-      // 3. Repackage APK cleanly using -c (copy original DEX/resources/manifest without recompiling)
-      broadcastApkLog('[STEP 3/4] Repackaging APK package with apktool b -c...');
-      await runSpawnAsync('apktool b -c /tmp/apk_build -o /tmp/unsigned.apk');
+      await decodeRebrandAndRepackageApk({
+        sourceApk: baseApkPath,
+        workDir: '/tmp/apk_build',
+        unsignedPath: '/tmp/unsigned.apk',
+        targetServerUrl,
+        brandName: targetBrandName,
+        resellerCode: '',
+      });
 
       // 4. Align & Sign APK
       broadcastApkLog('[STEP 4/4] Aligning with zipalign and signing with apksigner...');
@@ -3890,12 +4245,13 @@ async function startServer() {
       await runSpawnAsync('rm -rf /tmp/apk_build /tmp/unsigned.apk /tmp/aligned.apk').catch(() => {});
 
       const stat = fs.statSync(customApkPath);
-      broadcastApkLog(`[SUCCESS] Custom APK built & signed! Size: ${(stat.size / (1024 * 1024)).toFixed(2)} MB`);
+      broadcastApkLog(`[SUCCESS] Custom APK built & signed for "${targetBrandName}"! Size: ${(stat.size / (1024 * 1024)).toFixed(2)} MB`);
       broadcastApkLog('============================================================');
 
       res.json({
         success: true,
-        message: 'فایل APK اختصاصی با آدرس سرور شما با موفقیت ساخته و امضا شد!',
+        message: `فایل APK اختصاصی با نام برند «${targetBrandName}» و آدرس سرور شما با موفقیت ساخته و امضا شد!`,
+        brandName: targetBrandName,
         serverUrl: targetServerUrl,
         downloadUrl: '/api/bridge/download-apk',
         staticUrl: '/downloads/Cheshmak-Custom.apk',
@@ -4034,9 +4390,6 @@ async function startServer() {
     }
     if (req.body.newPassword && String(req.body.newPassword).length >= 4) {
       patch.passwordHash = hashPassword(String(req.body.newPassword));
-    }
-    if (req.body.supportTelegramId !== undefined) {
-      patch.supportTelegramId = normalizeTelegramSupportId(req.body.supportTelegramId);
     }
     const updated = bridgeStore.updateReseller(resellerId, patch);
     res.json({
@@ -4194,7 +4547,16 @@ async function startServer() {
         reseller: bridgeStore.toPublicReseller(reseller),
         users,
         plans: bridgeStore.getResellerPlans(reseller.id),
-        supportContact: getSupportContactFor(reseller),
+        walletPackages: bridgeStore.getResellerWalletPackages(reseller.id),
+        cardOrders: bridgeStore.getResellerCardOrders(reseller.id),
+        resellerPaymentSettings: {
+          cardToCardEnabled: reseller.cardToCardEnabled ?? true,
+          bankCardNumber: reseller.bankCardNumber || '',
+          bankCardOwner: reseller.bankCardOwner || '',
+          bankName: reseller.bankName || '',
+          telegramAdminChatId: reseller.telegramAdminChatId || '',
+          telegramBotConfigured: Boolean(reseller.telegramBotToken && reseller.telegramAdminChatId),
+        },
         servers,
         mainPanelStatus: {
           configured: panelDetail.configured,
@@ -4234,25 +4596,287 @@ async function startServer() {
     }
   });
 
-  // آیدی تلگرام پشتیبانی نمایندگی (برای ارتباط کاربران با نماینده)
-  app.post('/api/reseller/support-telegram', (req, res) => {
+  // Save Reseller's Own Brand Name & Display Name (for Panel Header & White-Label App)
+  app.post('/api/reseller/branding', (req, res) => {
     const auth = (req as any).auth as AuthTokenPayload;
     const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
     const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
-    if (!reseller) {
-      return res.status(404).json({ success: false, message: 'حساب نمایندگی یافت نشد.' });
+    if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+    const rawBrand = req.body?.brandName !== undefined ? String(req.body.brandName).trim().slice(0, 60) : '';
+    const rawDisplay = req.body?.displayName !== undefined ? String(req.body.displayName).trim().slice(0, 60) : undefined;
+    if (!rawBrand) {
+      return res.status(400).json({ success: false, message: 'لطفاً نام برند پنل و اپلیکیشن خود را وارد کنید.' });
     }
-    const rawId = req.body?.supportTelegramId;
-    const cleanId = rawId !== undefined ? normalizeTelegramSupportId(rawId) : undefined;
+
     const updated = bridgeStore.updateReseller(reseller.id, {
-      ...(cleanId !== undefined ? { supportTelegramId: cleanId } : {}),
-    });
+      brandName: rawBrand,
+      ...(rawDisplay ? { displayName: rawDisplay } : {}),
+    })!;
+
     res.json({
       success: true,
-      message: cleanId ? 'آیدی پشتیبانی تلگرام نمایندگی ذخیره شد.' : 'آیدی پشتیبانی نمایندگی حذف شد.',
-      supportContact: getSupportContactFor(updated || reseller),
-      reseller: updated ? bridgeStore.toPublicReseller(updated) : undefined,
+      reseller: bridgeStore.toPublicReseller(updated),
+      brandName: updated.brandName,
+      displayName: updated.displayName,
+      message: `نام برند پنل و اپلیکیشن شما به «${updated.brandName}» تغییر یافت.`,
     });
+  });
+
+  // Save Reseller's Card-to-Card & Optional Telegram Bot Settings
+  app.post('/api/reseller/payment-settings', (req, res) => {
+    const auth = (req as any).auth as AuthTokenPayload;
+    const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+    if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+    const {
+      brandName,
+      displayName,
+      cardToCardEnabled,
+      bankCardNumber,
+      bankCardOwner,
+      bankName,
+      telegramBotToken,
+      telegramAdminChatId,
+      clearTelegramBot,
+    } = req.body || {};
+
+    const cleanBrand =
+      brandName !== undefined && String(brandName).trim()
+        ? String(brandName).trim().slice(0, 60)
+        : reseller.brandName;
+    const cleanDisplay =
+      displayName !== undefined && String(displayName).trim()
+        ? String(displayName).trim().slice(0, 60)
+        : reseller.displayName;
+    const cleanCard = bankCardNumber !== undefined ? String(bankCardNumber).trim() : reseller.bankCardNumber;
+    const cleanOwner = bankCardOwner !== undefined ? String(bankCardOwner).trim() : reseller.bankCardOwner;
+    const cleanBank = bankName !== undefined ? String(bankName).trim() : reseller.bankName;
+    const nextToken = clearTelegramBot
+      ? ''
+      : telegramBotToken !== undefined && String(telegramBotToken).trim() !== ''
+      ? String(telegramBotToken).trim()
+      : reseller.telegramBotToken || '';
+    const nextChatId = clearTelegramBot
+      ? ''
+      : telegramAdminChatId !== undefined
+      ? String(telegramAdminChatId).trim()
+      : reseller.telegramAdminChatId || '';
+
+    const updated = bridgeStore.updateReseller(reseller.id, {
+      brandName: cleanBrand,
+      displayName: cleanDisplay,
+      ...(cardToCardEnabled !== undefined ? { cardToCardEnabled: Boolean(cardToCardEnabled) } : {}),
+      bankCardNumber: cleanCard,
+      bankCardOwner: cleanOwner,
+      bankName: cleanBank,
+      telegramBotToken: nextToken,
+      telegramAdminChatId: nextChatId,
+    })!;
+
+    if (updated.telegramBotToken && updated.telegramAdminChatId) {
+      flushResellerCardOrdersToTelegram(updated.id).catch(() => {});
+    }
+
+    res.json({
+      success: true,
+      reseller: bridgeStore.toPublicReseller(updated),
+      resellerPaymentSettings: {
+        cardToCardEnabled: updated.cardToCardEnabled ?? true,
+        bankCardNumber: updated.bankCardNumber || '',
+        bankCardOwner: updated.bankCardOwner || '',
+        bankName: updated.bankName || '',
+        telegramAdminChatId: updated.telegramAdminChatId || '',
+        telegramBotConfigured: Boolean(updated.telegramBotToken && updated.telegramAdminChatId),
+      },
+      message: 'تنظیمات کارت به کارت و دریافت فیش اختصاصی شما ذخیره شد.',
+    });
+  });
+
+  // Test & Save Reseller's Own Telegram Bot Connection
+  app.post('/api/reseller/telegram/test', async (req, res) => {
+    try {
+      const auth = (req as any).auth as AuthTokenPayload;
+      const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+      const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+      if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+      const {
+        telegramBotToken,
+        telegramAdminChatId,
+        bankCardNumber,
+        bankCardOwner,
+        bankName,
+        cardToCardEnabled,
+      } = req.body || {};
+
+      const botToken = String(telegramBotToken || reseller.telegramBotToken || '').trim();
+      const chatId = String(telegramAdminChatId || reseller.telegramAdminChatId || '').trim();
+
+      if (!botToken || !chatId) {
+        return res.status(400).json({
+          success: false,
+          message: 'توکن ربات تلگرام و Chat ID خود را وارد نمایید.',
+        });
+      }
+
+      const updated = bridgeStore.updateReseller(reseller.id, {
+        telegramBotToken: botToken,
+        telegramAdminChatId: chatId,
+        ...(bankCardNumber !== undefined ? { bankCardNumber: String(bankCardNumber).trim() } : {}),
+        ...(bankCardOwner !== undefined ? { bankCardOwner: String(bankCardOwner).trim() } : {}),
+        ...(bankName !== undefined ? { bankName: String(bankName).trim() } : {}),
+        ...(cardToCardEnabled !== undefined ? { cardToCardEnabled: Boolean(cardToCardEnabled) } : {}),
+      })!;
+
+      const text = `🟢 <b>تست اتصال ربات تلگرام نمایندگی (${escapeTgHtml(updated.brandName)})</b>\n━━━━━━━━━━━━━━━━━━━━\n✅ ربات تلگرام شما با موفقیت به پنل نمایندگی متصل شد!\nاز این پس فیش‌های کارت به کارت کاربران اپلیکیشن شما همراه با دکمه‌های تایید و رد به این چت ارسال می‌شوند.\n⏰ زمان تست: ${new Date().toLocaleDateString('fa-IR')} ${new Date().toLocaleTimeString('fa-IR')}`;
+
+      const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML' }),
+      });
+
+      const data = (await resp.json()) as any;
+      if (data?.ok) {
+        flushResellerCardOrdersToTelegram(updated.id).catch(() => {});
+        return res.json({
+          success: true,
+          reseller: bridgeStore.toPublicReseller(updated),
+          resellerPaymentSettings: {
+            cardToCardEnabled: updated.cardToCardEnabled ?? true,
+            bankCardNumber: updated.bankCardNumber || '',
+            bankCardOwner: updated.bankCardOwner || '',
+            bankName: updated.bankName || '',
+            telegramAdminChatId: updated.telegramAdminChatId || '',
+            telegramBotConfigured: true,
+          },
+          message: 'پیام تست به تلگرام شما ارسال شد و ربات فعال گردید!',
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: `خطای تلگرام: ${data?.description || 'توکن ربات یا Chat ID نامعتبر است.'}`,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'خطا در تست اتصال ربات تلگرام' });
+    }
+  });
+
+  // Save Reseller's Own Token Recharge Wallet Packages
+  app.post('/api/reseller/wallet-packages/save', (req, res) => {
+    const auth = (req as any).auth as AuthTokenPayload;
+    const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+    if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+    const rawPackages = req.body?.packages;
+    if (!Array.isArray(rawPackages)) {
+      return res.status(400).json({ success: false, message: 'لیست بسته‌های توکن نامعتبر است.' });
+    }
+
+    const sanitized = rawPackages
+      .filter((p: any) => p && String(p.title || '').trim() && Number(p.tokens) > 0 && Number(p.priceTomans) >= 0)
+      .map((p: any) => ({
+        id: String(p.id || `${reseller.id}_wpkg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+        title: String(p.title).trim(),
+        tokens: Math.max(1, Math.round(Number(p.tokens))),
+        priceTomans: Math.max(0, Math.round(Number(p.priceTomans))),
+        bonusTokens: Math.max(0, Math.round(Number(p.bonusTokens) || 0)),
+        isPopular: Boolean(p.isPopular),
+      }));
+
+    if (sanitized.length === 0) {
+      return res.status(400).json({ success: false, message: 'حداقل یک بسته توکن معتبر باید ثبت شود.' });
+    }
+
+    const saved = bridgeStore.saveResellerWalletPackages(reseller.id, sanitized);
+    res.json({
+      success: true,
+      walletPackages: saved,
+      message: 'بسته‌های شارژ توکن اختصاصی اپلیکیشن شما ذخیره شد.',
+    });
+  });
+
+  // Review (Approve / Reject) a Card-to-Card Receipt belonging to this Reseller
+  app.post('/api/reseller/card-transfer/review', async (req, res) => {
+    const auth = (req as any).auth as AuthTokenPayload;
+    const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+    if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+    const { orderId, action, rejectionReason } = req.body || {};
+    if (!orderId || (action !== 'approve' && action !== 'reject')) {
+      return res.status(400).json({ success: false, message: 'شناسه سفارش و عملیات معتبر الزامی است.' });
+    }
+
+    const order = bridgeStore.getCardOrder(String(orderId));
+    if (!order) {
+      return res.status(404).json({ success: false, message: 'فیش واریزی یافت نشد.' });
+    }
+    const orderUser = bridgeStore.findUserByIdOrEmail(order.userId || order.userEmail);
+    const belongsToReseller = order.resellerId === reseller.id || orderUser?.resellerId === reseller.id;
+    if (!belongsToReseller) {
+      return res.status(403).json({ success: false, message: 'شما مجاز به بررسی فیش نماینده دیگر نیستید.' });
+    }
+
+    if (action === 'approve') {
+      const result = bridgeStore.approveCardOrder(order.id);
+      if (result.success && result.order) {
+        await editTelegramOrderStatusMessage(
+          result.order,
+          `✅ <b>تایید شد:</b> این فیش در پنل وب نمایندگی تایید و ${result.order.tokens} توکن شارژ شد.\n⏰ زمان: ${new Date().toLocaleTimeString('fa-IR')}`
+        );
+      }
+      return res.status(result.success ? 200 : 400).json({
+        ...result,
+        cardOrders: bridgeStore.getResellerCardOrders(reseller.id),
+      });
+    } else {
+      const result = bridgeStore.rejectCardOrder(order.id, rejectionReason ? String(rejectionReason).trim() : undefined);
+      if (result.success && result.order) {
+        await editTelegramOrderStatusMessage(
+          result.order,
+          `❌ <b>رد شد:</b> این فیش در پنل وب نمایندگی رد گردید.\nعلت: ${escapeTgHtml(rejectionReason || 'عدم تطابق واریزی')}`
+        );
+      }
+      return res.status(result.success ? 200 : 400).json({
+        ...result,
+        cardOrders: bridgeStore.getResellerCardOrders(reseller.id),
+      });
+    }
+  });
+
+  // Resend a Card-to-Card Receipt to the Reseller's Telegram Bot
+  app.post('/api/reseller/card-transfer/resend-telegram', async (req, res) => {
+    try {
+      const auth = (req as any).auth as AuthTokenPayload;
+      const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+      const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+      if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+      const { orderId } = req.body || {};
+      const order = orderId ? bridgeStore.getCardOrder(String(orderId)) : undefined;
+      if (!order) {
+        return res.status(404).json({ success: false, message: 'سفارش یافت نشد.' });
+      }
+      const orderUser = bridgeStore.findUserByIdOrEmail(order.userId || order.userEmail);
+      const belongsToReseller = order.resellerId === reseller.id || orderUser?.resellerId === reseller.id;
+      if (!belongsToReseller) {
+        return res.status(403).json({ success: false, message: 'شما مجاز به ارسال فیش نماینده دیگر نیستید.' });
+      }
+
+      const sent = await sendTelegramCardNotification(order);
+      res.json({
+        success: sent,
+        message: sent
+          ? 'فیش واریزی با موفقیت به ربات تلگرام شما ارسال شد.'
+          : 'ارسال به تلگرام انجام نشد. لطفاً ابتدا توکن ربات و Chat ID را در بخش تنظیمات ذخیره و تست کنید.',
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'خطا در ارسال به تلگرام' });
+    }
   });
 
   app.post('/api/reseller/plans/save', (req, res) => {
@@ -4531,22 +5155,29 @@ async function startServer() {
     });
   });
 
-  // Reseller builds & signs White-Label APK with server URL + reseller_code injected into assets/config.json
+  // Reseller builds & signs White-Label APK with server URL + reseller_code + brand_name injected and all "چشمک" texts replaced
   app.post('/api/reseller/build-apk', async (req, res) => {
     req.setTimeout(600000);
     res.setTimeout(600000);
 
     const auth = (req as any).auth as AuthTokenPayload;
     const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
-    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+    let reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
     if (!reseller) return res.status(404).json({ success: false, message: 'نمایندگی یافت نشد.' });
+
+    if (req.body?.brandName !== undefined && String(req.body.brandName).trim()) {
+      reseller =
+        bridgeStore.updateReseller(reseller.id, {
+          brandName: String(req.body.brandName).trim().slice(0, 60),
+        }) || reseller;
+    }
 
     const paths = getSafeResellerApkPaths(reseller);
     const sourceApk = fs.existsSync(paths.rBaseApk) ? paths.rBaseApk : baseApkPath;
 
     recentApkLogs = [];
     broadcastApkLog('============================================================');
-    broadcastApkLog(`[RESELLER APK] Building APK for ${reseller.brandName} (${paths.safeCode})`);
+    broadcastApkLog(`[RESELLER APK] Building White-Label APK for "${reseller.brandName}" (${paths.safeCode})`);
 
     try {
       await runSpawnAsync("pkill -9 -f '[j]ava' || true");
@@ -4593,32 +5224,15 @@ async function startServer() {
       const unsignedPath = `/tmp/unsigned_${paths.safeCode}.apk`;
       const alignedPath = `/tmp/aligned_${paths.safeCode}.apk`;
 
-      broadcastApkLog('[STEP 1/4] Extracting APK assets...');
       await runSpawnAsync(`rm -rf "${workDir}" "${unsignedPath}" "${alignedPath}"`);
-      await runSpawnAsync(`apktool d -s -r -f "${sourceApk}" -o "${workDir}"`);
-
-      broadcastApkLog(`[STEP 2/4] Injecting serverUrl + reseller_code (${paths.safeCode}) into assets/config.json...`);
-      const assetsDir = path.resolve(workDir, 'assets');
-      const configJsonPath = path.resolve(assetsDir, 'config.json');
-      if (!fs.existsSync(assetsDir)) {
-        fs.mkdirSync(assetsDir, { recursive: true });
-      }
-      let configData: Record<string, any> = {};
-      if (fs.existsSync(configJsonPath)) {
-        try {
-          configData = JSON.parse(fs.readFileSync(configJsonPath, 'utf-8'));
-        } catch {
-          configData = {};
-        }
-      }
-      configData.bridge_server_url = targetServerUrl;
-      configData.reseller_code = reseller.resellerCode;
-      configData.brand_name = reseller.brandName;
-      fs.writeFileSync(configJsonPath, JSON.stringify(configData, null, 2), 'utf-8');
-      broadcastApkLog(`[OK] Config written: ${JSON.stringify(configData)}`);
-
-      broadcastApkLog('[STEP 3/4] Repackaging APK...');
-      await runSpawnAsync(`apktool b -c "${workDir}" -o "${unsignedPath}"`);
+      await decodeRebrandAndRepackageApk({
+        sourceApk,
+        workDir,
+        unsignedPath,
+        targetServerUrl,
+        brandName: reseller.brandName,
+        resellerCode: reseller.resellerCode,
+      });
 
       broadcastApkLog('[STEP 4/4] Aligning & signing APK...');
       await runSpawnAsync(`zipalign -p -f 4 "${unsignedPath}" "${alignedPath}"`);
@@ -4627,16 +5241,19 @@ async function startServer() {
       await runSpawnAsync(`rm -rf "${workDir}" "${unsignedPath}" "${alignedPath}"`).catch(() => {});
 
       const stat = fs.statSync(paths.rCustomApk);
-      bridgeStore.updateReseller(reseller.id, {
-        customApkBuiltAt: Date.now(),
-        customApkSize: stat.size,
-      });
+      const updatedReseller =
+        bridgeStore.updateReseller(reseller.id, {
+          customApkBuiltAt: Date.now(),
+          customApkSize: stat.size,
+        }) || reseller;
 
       broadcastApkLog(`[SUCCESS] Reseller APK ready: ${paths.customFileName} (${(stat.size / (1024 * 1024)).toFixed(2)} MB)`);
       res.json({
         success: true,
-        message: `اپلیکیشن اختصاصی شما با کد نمایندگی ${reseller.resellerCode} با موفقیت ساخته و امضا شد!`,
-        resellerCode: reseller.resellerCode,
+        message: `اپلیکیشن اختصاصی شما با نام برند «${updatedReseller.brandName}» و کد نمایندگی ${updatedReseller.resellerCode} با موفقیت ساخته و امضا شد!`,
+        reseller: bridgeStore.toPublicReseller(updatedReseller),
+        brandName: updatedReseller.brandName,
+        resellerCode: updatedReseller.resellerCode,
         serverUrl: targetServerUrl,
         downloadUrl: `/api/bridge/reseller/download-apk/${paths.safeCode}`,
         staticUrl: `/downloads/${paths.customFileName}`,

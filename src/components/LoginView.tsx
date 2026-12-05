@@ -1,152 +1,222 @@
-import React, { useEffect, useState } from 'react';
-import { Shield, Lock, User, Eye, EyeOff, ArrowLeft, AlertCircle, Sparkles } from 'lucide-react';
-import { AuthSessionUser } from '../types/bridge';
+import React, { useState } from 'react';
+import {
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Lock,
+  Moon,
+  ShieldCheck,
+  Sun,
+  User,
+} from 'lucide-react';
+import { PanelAuthSession } from '../types/bridge';
+import { authFetch } from '../utils/authFetch';
 
 interface LoginViewProps {
-  onLoginSuccess: (token: string, user: AuthSessionUser) => void;
+  needsSetup: boolean;
+  defaultAdminUsername: string;
+  brandName?: string;
+  isDark: boolean;
+  onToggleDark: () => void;
+  onAuthenticated: (session: PanelAuthSession) => void;
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
-  const [username, setUsername] = useState('');
+export const LoginView: React.FC<LoginViewProps> = ({
+  needsSetup,
+  defaultAdminUsername,
+  brandName,
+  isDark,
+  onToggleDark,
+  onAuthenticated,
+}) => {
+  const [username, setUsername] = useState(needsSetup ? defaultAdminUsername || 'admin' : '');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [brandName, setBrandName] = useState('پنل مدیریت چشمک');
-
-  useEffect(() => {
-    fetch('/api/auth/branding')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d?.success && d.brandName) {
-          setBrandName(d.brandName);
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    if (!username.trim() || !password) {
-      setError('لطفاً نام کاربری و رمز عبور را وارد کنید.');
+    setErrorMsg(null);
+
+    if (!username.trim()) {
+      setErrorMsg('لطفاً نام کاربری را وارد کنید.');
+      return;
+    }
+    if (!password) {
+      setErrorMsg('لطفاً رمز عبور را وارد کنید.');
       return;
     }
 
-    setLoading(true);
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.token || !data.user) {
-        setError(data?.message || 'نام کاربری یا رمز عبور اشتباه است.');
+    if (needsSetup) {
+      if (password.length < 4) {
+        setErrorMsg('رمز عبور مدیر باید حداقل ۴ کاراکتر باشد.');
         return;
       }
-      onLoginSuccess(data.token, data.user);
-    } catch {
-      setError('خطا در برقراری ارتباط با سرور.');
+      if (password !== confirmPassword) {
+        setErrorMsg('رمز عبور و تکرار آن یکسان نیستند.');
+        return;
+      }
+    }
+
+    setIsLoading(true);
+    try {
+      const endpoint = needsSetup ? '/api/auth/setup-admin' : '/api/auth/login';
+      const res = await authFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success || !data?.session) {
+        throw new Error(data?.message || 'نام کاربری یا رمز عبور نامعتبر است.');
+      }
+      onAuthenticated(data.session);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'خطا در برقراری ارتباط با سرور.');
     } finally {
-      setLoading(false);
+      setIsLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-100 p-4 relative overflow-hidden">
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(14,165,233,0.16),transparent_45%),radial-gradient(circle_at_bottom_left,rgba(99,102,241,0.14),transparent_45%)] pointer-events-none" />
+    <div className="min-h-screen flex flex-col bg-[#F4F7FE] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <header className="flex items-center justify-between px-6 py-4 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-[#E6EDFF] dark:border-slate-800">
+        <div className="flex items-center gap-2.5 text-lg font-black text-[#0061FF] dark:text-blue-400">
+          <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0061FF] to-[#3B82F6] flex items-center justify-center text-white shadow-md shadow-blue-500/25">
+            <Eye className="w-5 h-5" />
+          </span>
+          <span>{brandName || 'چشمک'} · پنل مدیریت و نمایندگی</span>
+        </div>
 
-      <div className="w-full max-w-md relative z-10">
-        <div className="bg-slate-900/90 backdrop-blur-xl border border-slate-800 rounded-3xl p-8 shadow-2xl">
-          <div className="flex flex-col items-center text-center mb-8">
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-sky-500/20 mb-4">
-              <Shield className="w-8 h-8 text-white" />
+        <button
+          type="button"
+          onClick={onToggleDark}
+          className="p-2.5 rounded-xl bg-[#EEF4FF] dark:bg-slate-800 text-[#0061FF] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-slate-700 transition-colors"
+          title={isDark ? 'تم روشن' : 'تم تاریک'}
+        >
+          {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+        </button>
+      </header>
+
+      <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-[0_12px_40px_-10px_rgba(0,97,255,0.14)] space-y-6">
+          <div className="text-center space-y-2">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#EEF4FF] dark:bg-blue-950/50 text-[#0061FF] dark:text-blue-400 flex items-center justify-center">
+              {needsSetup ? <KeyRound className="w-7 h-7" /> : <ShieldCheck className="w-7 h-7" />}
             </div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">{brandName}</h1>
-            <p className="text-sm text-slate-400 mt-1.5">
-              ورود یکپارچه مدیر کل و پنل اختصاصی نمایندگان (Resellers)
+            <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">
+              {needsSetup ? 'راه‌اندازی اولیه حساب مدیر اصلی' : 'ورود به پنل مدیریت و نمایندگان'}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              {needsSetup
+                ? 'برای محافظت از پنل، یک رمز عبور برای حساب مدیر کل تعیین کنید. پس از ورود می‌توانید نمایندگی‌های جدید ایجاد کنید.'
+                : 'مدیر اصلی با نام کاربری مدیریت و نمایندگان با نام کاربری و رمز اختصاصی خود وارد می‌شوند.'}
             </p>
           </div>
 
-          {error && (
-            <div className="mb-5 flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs leading-relaxed">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-              <span>{error}</span>
+          {errorMsg && (
+            <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-medium">
+              {errorMsg}
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">نام کاربری</label>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                نام کاربری
+              </label>
               <div className="relative">
                 <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="admin یا نام کاربری نماینده"
                   dir="ltr"
                   autoComplete="username"
-                  className="w-full bg-slate-950/70 border border-slate-800 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 rounded-xl pr-10 pl-4 py-3 text-sm text-white placeholder-slate-500 outline-none transition"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder={needsSetup ? defaultAdminUsername || 'admin' : 'admin یا نام کاربری نماینده'}
+                  className="w-full pr-10 pl-3.5 py-2.5 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0061FF]/30 focus:border-[#0061FF]"
                 />
               </div>
+              {!needsSetup && (
+                <p className="text-[11px] text-slate-400 mt-1">
+                  نام کاربری پیش‌فرض مدیر کل: <span className="font-mono text-slate-600 dark:text-slate-300">{defaultAdminUsername || 'admin'}</span>
+                </p>
+              )}
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">رمز عبور</label>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                {needsSetup ? 'رمز عبور جدید مدیر اصلی' : 'رمز عبور'}
+              </label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type={showPassword ? 'text' : 'password'}
+                  dir="ltr"
+                  autoComplete={needsSetup ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  dir="ltr"
-                  autoComplete="current-password"
-                  className="w-full bg-slate-950/70 border border-slate-800 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 rounded-xl pr-10 pl-10 py-3 text-sm text-white placeholder-slate-500 outline-none transition"
+                  className="w-full pr-10 pl-10 py-2.5 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0061FF]/30 focus:border-[#0061FF]"
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 transition"
-                  tabIndex={-1}
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
 
+            {needsSetup && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  تکرار رمز عبور
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    dir="ltr"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full pr-10 pl-3.5 py-2.5 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0061FF]/30 focus:border-[#0061FF]"
+                  />
+                </div>
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={loading}
-              className="w-full mt-2 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 disabled:opacity-60 text-white font-semibold py-3 rounded-xl shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2 transition cursor-pointer"
+              disabled={isLoading}
+              className="w-full py-3 px-4 text-sm font-bold text-white bg-gradient-to-r from-[#0061FF] to-[#2B7FFF] hover:from-[#0052D6] hover:to-[#1D68E8] rounded-xl shadow-md shadow-blue-500/25 flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
             >
-              {loading ? (
-                <span>در حال بررسی اطلاعات...</span>
-              ) : (
+              {isLoading ? (
                 <>
-                  <span>ورود به پنل</span>
-                  <ArrowLeft className="w-4 h-4" />
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>در حال احراز هویت...</span>
                 </>
+              ) : (
+                <span>{needsSetup ? 'تنظیم رمز و ورود به پنل مدیریت' : 'ورود به پنل'}</span>
               )}
             </button>
           </form>
 
-          <div className="mt-6 pt-5 border-t border-slate-800/80 flex items-start gap-2.5 text-[11px] text-slate-400 leading-relaxed">
-            <Sparkles className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-            <div>
-              <div>
-                حساب مدیر کل پیش‌فرض: <code className="text-sky-400 font-mono">admin</code> /{' '}
-                <code className="text-sky-400 font-mono">admin</code>
-              </div>
-              <div className="mt-0.5">
-                نمایندگان با نام کاربری و رمز اختصاصی خود مستقیماً به پنل نماینده هدایت می‌شوند.
-              </div>
-            </div>
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between">
+            <span>اتصال امن و رمزنگاری‌شده به هسته پنل</span>
+            <span className="font-mono text-[#0061FF] dark:text-blue-400">Admin / Reseller</span>
           </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 };

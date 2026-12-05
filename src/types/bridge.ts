@@ -124,6 +124,9 @@ export interface BridgeCardTransferOrder {
   rejectionReason?: string;
   reviewedAt?: number;
   telegramMessageId?: number;
+  resellerId?: string;
+  resellerCode?: string;
+  resellerBrandName?: string;
   createdAt: number;
 }
 
@@ -149,7 +152,13 @@ export interface ResellerAccount {
   notes?: string;
   allowedInboundIds?: number[];
   plans: BridgePlan[];
-  supportTelegramId?: string;
+  cardToCardEnabled?: boolean;
+  bankCardNumber?: string;
+  bankCardOwner?: string;
+  bankName?: string;
+  telegramBotToken?: string;
+  telegramAdminChatId?: string;
+  walletPackages?: BridgeWalletPackage[];
   hasCustomBaseApk?: boolean;
   customApkBuiltAt?: number;
   customApkSize?: number;
@@ -157,10 +166,11 @@ export interface ResellerAccount {
   updatedAt: number;
 }
 
-export interface PublicResellerAccount extends Omit<ResellerAccount, 'passwordHash'> {
+export interface PublicResellerAccount extends Omit<ResellerAccount, 'passwordHash' | 'telegramBotToken'> {
   quotaRemainingGB: number;
   usersCount: number;
   activeSubscriptionsCount: number;
+  telegramBotConfigured?: boolean;
 }
 
 export interface ResellerQuotaOrder {
@@ -207,6 +217,7 @@ export interface AuthSessionUser extends PanelAuthSession {
 
 export interface BridgeSettings {
   apiKey: string;
+  brandName?: string;
   adminUsername?: string;
   adminPasswordHash?: string;
   adminPassword?: string;
