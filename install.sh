@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
+set -e
 
 # ==============================================================================
 # Sanaei Panel Manager & Mobile Bridge API - Automated Installer
-# GitHub: https://github.com/disslove1993/panel
+# GitHub: https://github.com/disslove1993/panel (branch: main)
 # Supported OS: Ubuntu 20.04+, Debian 11+, CentOS 8+, AlmaLinux, Rocky Linux
 # ==============================================================================
 
@@ -17,6 +18,7 @@ PLAIN='\033[0m'
 
 INSTALL_DIR="/usr/local/sanaei-bridge"
 REPO_URL="https://github.com/disslove1993/panel.git"
+BRANCH_NAME="main"
 DEFAULT_PORT=3000
 
 clear
@@ -39,7 +41,7 @@ PKG_MGR=""
 
 if [ -f /etc/os-release ]; then
     . /etc/os-release
-    OS_TYPE=$ID
+    OS_TYPE="${ID:-}"
 fi
 
 case "$OS_TYPE" in
@@ -70,7 +72,7 @@ if [[ "$PKG_MGR" == "apt-get" ]]; then
         apt-get update -y && apt-get install -y --fix-missing default-jre apktool zipalign apksigner || true
     }
 elif [[ "$PKG_MGR" == "yum" || "$PKG_MGR" == "dnf" ]]; then
-    $PKG_MGR update -y > /dev/null 2>&1
+    $PKG_MGR update -y > /dev/null 2>&1 || true
     $PKG_MGR install -y curl wget git tar socat systemd net-tools gcc gcc-c++ make > /dev/null 2>&1
     $PKG_MGR install -y java-17-openjdk-headless apktool android-tools || true
 fi
@@ -81,7 +83,7 @@ NEED_NODE_INSTALL=true
 
 if command -v node > /dev/null 2>&1; then
     NODE_VER=$(node -v | tr -d 'v' | cut -d'.' -f1)
-    if [ "$NODE_VER" -ge 20 ]; then
+    if [ "${NODE_VER:-0}" -ge 20 ]; then
         echo -e "${GREEN}Node.js noskhe $(node -v) ghablan nasb shode va motabar ast.${PLAIN}"
         NEED_NODE_INSTALL=false
     else
@@ -102,96 +104,73 @@ fi
 
 echo -e "${GREEN}Node.js: $(node -v) | npm: $(npm -v)${PLAIN}"
 
-# 5. Clone or Download Repository
-echo -e "${BLUE}[4/6] Daryafte akharin file-haye panel...${PLAIN}"
+# 5. Clone Repository Cleanly from GitHub (branch main)
+echo -e "${BLUE}[4/6] Daryafte akharin file-haye panel az GitHub (${REPO_URL}, branch ${BRANCH_NAME})...${PLAIN}"
 
-# Check if current directory already has package.json and server.ts
-if [ -f "./server.ts" ] && [ -f "./package.json" ]; then
-    echo -e "${YELLOW}Script daroone poosheye source ejra shode. Copy file-ha be ${INSTALL_DIR}...${PLAIN}"
-    mkdir -p "$INSTALL_DIR"
-    cp -ru ./* "$INSTALL_DIR/" 2>/dev/null || true
-else
-    # Clean previous directory if exists to prevent git clone collision
-    if [ -d "$INSTALL_DIR" ]; then
-        rm -rf "$INSTALL_DIR"
-    fi
-    mkdir -p "$INSTALL_DIR"
-    DOWNLOAD_SUCCESS=false
-
-    # Try Git Clone from GitHub first
-    echo -e "Dar hale barresi va daryaft az GitHub (${REPO_URL})..."
-    if git clone "$REPO_URL" "$INSTALL_DIR" > /dev/null 2>&1; then
-        if [ -f "$INSTALL_DIR/package.json" ]; then
-            DOWNLOAD_SUCCESS=true
-            echo -e "${GREEN}File-haye source ba movafaghiat az GitHub daryaft shod.${PLAIN}"
-        fi
-    fi
-
-    # Fallback to direct bundle download from AI Studio
-    if [ "$DOWNLOAD_SUCCESS" = false ]; then
-        echo -e "${YELLOW}Clone az GitHub anjam nashod (repo vojood nadarad ya khali ast).${PLAIN}"
-        echo -e "${CYAN}Dar hale daryafte mostaghim az servere fa'al...${PLAIN}"
-        mkdir -p "$INSTALL_DIR"
-        if curl -fsSL "https://ais-pre-ntugzaszszyeqscuwuvvxb-481941350957.europe-west1.run.app/source.tar.gz" -o /tmp/sanaei-bundle.tar.gz 2>/dev/null; then
-            tar -xzf /tmp/sanaei-bundle.tar.gz -C "$INSTALL_DIR"
-            if [ -f "$INSTALL_DIR/package.json" ]; then
-                DOWNLOAD_SUCCESS=true
-                echo -e "${GREEN}Package kamel ba movafaghiat daryaft va dar server mostaghar shod!${PLAIN}"
-                # Initialize git repo in the installed directory
-                cd "$INSTALL_DIR"
-                git init > /dev/null 2>&1 || true
-                git remote add origin "$REPO_URL" > /dev/null 2>&1 || true
-            fi
-        fi
-    fi
-
-    # If still not downloaded, prompt user
-    if [ "$DOWNLOAD_SUCCESS" = false ]; then
-        echo -e "${YELLOW}Daryafte khodkar anjam nashod. Lotfan adrese delkhah ra vared konid:${PLAIN}"
-        read -p "Adrese Git Repo ya linke tar.gz: " USER_REPO
-        if [ -n "$USER_REPO" ]; then
-            git clone "$USER_REPO" "$INSTALL_DIR" || {
-                curl -fsSL "$USER_REPO" -o /tmp/custom.tar.gz && tar -xzf /tmp/custom.tar.gz -C "$INSTALL_DIR"
-            }
-        fi
-    fi
+BACKUP_DIR=""
+if [ -d "$INSTALL_DIR" ]; then
+    BACKUP_DIR=$(mktemp -d)
+    [ -f "${INSTALL_DIR}/bridge_store.json" ] && cp -a "${INSTALL_DIR}/bridge_store.json" "${BACKUP_DIR}/" || true
+    [ -f "${INSTALL_DIR}/.env" ] && cp -a "${INSTALL_DIR}/.env" "${BACKUP_DIR}/" || true
+    [ -d "${INSTALL_DIR}/public/uploads" ] && cp -a "${INSTALL_DIR}/public/uploads" "${BACKUP_DIR}/uploads" || true
+    rm -rf "$INSTALL_DIR"
 fi
 
-cd "$INSTALL_DIR" || exit 1
+if ! git clone --branch "$BRANCH_NAME" --single-branch "$REPO_URL" "$INSTALL_DIR"; then
+    echo -e "${RED}[ERROR] Clone az GitHub (${REPO_URL}, branch ${BRANCH_NAME}) ba khata movajeh shod!${PLAIN}"
+    if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
+        rm -rf "$BACKUP_DIR"
+    fi
+    exit 1
+fi
+
+if [ ! -f "${INSTALL_DIR}/package.json" ] || [ ! -f "${INSTALL_DIR}/server.ts" ]; then
+    echo -e "${RED}[ERROR] File-haye asli (package.json / server.ts) dar repository yaft nashod!${PLAIN}"
+    if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
+        rm -rf "$BACKUP_DIR"
+    fi
+    exit 1
+fi
+
+if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
+    [ -f "${BACKUP_DIR}/bridge_store.json" ] && cp -a "${BACKUP_DIR}/bridge_store.json" "${INSTALL_DIR}/bridge_store.json" || true
+    [ -f "${BACKUP_DIR}/.env" ] && cp -a "${BACKUP_DIR}/.env" "${INSTALL_DIR}/.env" || true
+    if [ -d "${BACKUP_DIR}/uploads" ]; then
+        mkdir -p "${INSTALL_DIR}/public"
+        rm -rf "${INSTALL_DIR}/public/uploads"
+        cp -a "${BACKUP_DIR}/uploads" "${INSTALL_DIR}/public/uploads"
+    fi
+    rm -rf "$BACKUP_DIR"
+fi
+
+cd "$INSTALL_DIR"
 
 # 6. Ask for Port
 echo ""
 echo -e "${CYAN}Tanzime porte ejraye panel:${PLAIN}"
-read -p "Porte morede nazar baraye panel [Pishfarz 3000]: " USER_PORT
+if [ -t 0 ]; then
+    read -p "Porte morede nazar baraye panel [Pishfarz 3000]: " USER_PORT
+elif [ -r /dev/tty ]; then
+    read -p "Porte morede nazar baraye panel [Pishfarz 3000]: " USER_PORT < /dev/tty || USER_PORT=""
+else
+    USER_PORT=""
+fi
 USER_PORT=${USER_PORT:-$DEFAULT_PORT}
 
-# 7. Install NPM Dependencies & Build
-echo -e "${BLUE}[5/6] Nasbe package-haye npm va build file-haye frontend...${PLAIN}"
-npm install --legacy-peer-deps
+# 7. Install NPM Dependencies (including devDependencies such as esbuild) & Build
+echo -e "${BLUE}[5/6] Nasbe package-haye npm va build file-haye frontend va backend...${PLAIN}"
+npm install --include=dev --legacy-peer-deps
+npm run build
 
-echo -e "Dar hale barrasi file-haye frontend dist..."
-if [ -f "public/dist.tar.gz" ]; then
-    mkdir -p dist
-    tar -xzf public/dist.tar.gz -C dist/ || true
+if [ ! -f "${INSTALL_DIR}/dist/index.html" ] || [ ! -f "${INSTALL_DIR}/server.js" ]; then
+    echo -e "${RED}[ERROR] Build kamel nashod (dist/index.html ya server.js sakhte nashod).${PLAIN}"
+    exit 1
 fi
-if [ ! -f "dist/index.html" ]; then
-    echo -e "${YELLOW}Daryafte noskheye amadeye frontend dist...${PLAIN}"
-    mkdir -p dist
-    curl -fsSL https://raw.githubusercontent.com/disslove1993/panel/main/public/dist.tar.gz | tar -xz -C dist || true
-fi
-if [ ! -f "dist/index.html" ]; then
-    npm run build || true
-fi
-
-echo -e "Dar hale sakhte server.js bedone niaze be AVX..."
-npx -y esbuild-wasm server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js || true
-
 
 # 8. Create Systemd Service
 echo -e "${BLUE}[6/6] Ijad va fa'alsazi service systemd...${PLAIN}"
 
-NODE_PATH=$(which node)
-NPM_PATH=$(which npm)
+NODE_PATH=$(command -v node)
 
 cat > /etc/systemd/system/sanaei-bridge.service << EOF
 [Unit]
@@ -218,10 +197,17 @@ systemctl enable sanaei-bridge > /dev/null 2>&1
 systemctl restart sanaei-bridge
 
 # 9. Install CLI Management Tool: sanaei-bridge
-cat > /usr/local/bin/sanaei-bridge << 'EOF'
+if [ -f "${INSTALL_DIR}/public/sanaei-bridge.sh" ]; then
+    cp -f "${INSTALL_DIR}/public/sanaei-bridge.sh" /usr/local/bin/sanaei-bridge
+else
+    cat > /usr/local/bin/sanaei-bridge << 'EOF'
 #!/usr/bin/env bash
+set -e
 
 INSTALL_DIR="/usr/local/sanaei-bridge"
+REPO_URL="https://github.com/disslove1993/panel.git"
+BRANCH_NAME="main"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -231,14 +217,14 @@ PLAIN='\033[0m'
 show_menu() {
     clear
     echo -e "${CYAN}================================================================${PLAIN}"
-    echo -e "${GREEN}    Modiriat Panel Sanaei & Pole Ertebatie Application (Bridge) ${PLAIN}"
+    echo -e "${GREEN}    Modiriat Panel Cheshmak & Pole Ertebatie Application        ${PLAIN}"
     echo -e "${CYAN}================================================================${PLAIN}"
     echo -e " ${GREEN}1.${PLAIN} Vaziate Service (Status)"
     echo -e " ${GREEN}2.${PLAIN} Rah-andazi Mojaddad (Restart)"
     echo -e " ${GREEN}3.${PLAIN} Tavaghofe Service (Stop)"
     echo -e " ${GREEN}4.${PLAIN} Shorou-e Service (Start)"
     echo -e " ${GREEN}5.${PLAIN} Moshahedeye Log-haye Zende (Logs)"
-    echo -e " ${GREEN}6.${PLAIN} Beroozresani be Akharin Noskhe GitHub (Update)"
+    echo -e " ${GREEN}6.${PLAIN} Beroozresani az GitHub (Update)"
     echo -e " ${GREEN}7.${PLAIN} Tanzime Domain & SSL Rayegan Certbot"
     echo -e " ${GREEN}8.${PLAIN} Taghyire Porte Barname (Change Port)"
     echo -e " ${RED}9.${PLAIN} Hazfe Kamele Barname (Uninstall)"
@@ -266,13 +252,50 @@ show_menu() {
             journalctl -u sanaei-bridge -f
             ;;
         6)
-            echo -e "${CYAN}Dar hale daryafte update az GitHub...${PLAIN}"
-            cd "$INSTALL_DIR" || exit
-            git pull
-            npm install --legacy-peer-deps
-            npm run build
-            systemctl restart sanaei-bridge
-            echo -e "${GREEN}Beroozresani ba movafaghiat anjam shod!${PLAIN}"
+            echo -e "${CYAN}Dar hale daryafte akharin noskhe az GitHub (${REPO_URL}, branch ${BRANCH_NAME})...${PLAIN}"
+            (
+                set -e
+                cd "$INSTALL_DIR"
+                if [ ! -d ".git" ]; then
+                    git init
+                    git remote add origin "$REPO_URL"
+                else
+                    git remote set-url origin "$REPO_URL"
+                fi
+
+                echo -e "${YELLOW}[1/4] Daryafte taghyirat az GitHub...${PLAIN}"
+                git fetch origin "$BRANCH_NAME"
+                git reset --hard "origin/${BRANCH_NAME}"
+
+                echo -e "${YELLOW}[2/4] Nasbe vabastegi-ha (npm install --include=dev)...${PLAIN}"
+                npm install --include=dev --legacy-peer-deps
+
+                echo -e "${YELLOW}[3/4] Build kardan frontend va backend...${PLAIN}"
+                npm run build
+
+                if [ ! -f "${INSTALL_DIR}/dist/index.html" ] || [ ! -f "${INSTALL_DIR}/server.js" ]; then
+                    echo -e "${RED}[ERROR] Build kamel nashod (dist/index.html ya server.js sakhte nashod).${PLAIN}"
+                    exit 1
+                fi
+
+                if ! command -v apktool >/dev/null 2>&1 || ! command -v apksigner >/dev/null 2>&1 || ! command -v zipalign >/dev/null 2>&1; then
+                    if command -v apt-get >/dev/null 2>&1; then
+                        echo -e "${YELLOW}Nasbe abzarhaye pishniaze APK Builder (default-jre, apktool, zipalign, apksigner)...${PLAIN}"
+                        apt-get update -y && apt-get install -y default-jre apktool zipalign apksigner || true
+                    fi
+                fi
+
+                if [ -f "${INSTALL_DIR}/public/sanaei-bridge.sh" ]; then
+                    cp -f "${INSTALL_DIR}/public/sanaei-bridge.sh" /usr/local/bin/sanaei-bridge
+                    chmod +x /usr/local/bin/sanaei-bridge
+                fi
+
+                echo -e "${YELLOW}[4/4] Rah-andazi mojaddade service...${PLAIN}"
+                systemctl restart sanaei-bridge
+            )
+            echo -e "${GREEN}================================================================${PLAIN}"
+            echo -e "${GREEN}   Beroozresani be akharin noskhe ba movafaghiat anjam shod!    ${PLAIN}"
+            echo -e "${GREEN}================================================================${PLAIN}"
             ;;
         7)
             read -p "Domain ya subdomain ra vared konid (masalan api.example.com): " DOMAIN_NAME
@@ -316,8 +339,8 @@ NGINX_EOF
         9)
             read -p "Aya motmaen hastid ke mikhahid panel ra kamel hazf konid? [y/N]: " confirm
             if [[ "$confirm" == "y" || "$confirm" == "Y" ]]; then
-                systemctl stop sanaei-bridge
-                systemctl disable sanaei-bridge
+                systemctl stop sanaei-bridge || true
+                systemctl disable sanaei-bridge || true
                 rm -f /etc/systemd/system/sanaei-bridge.service
                 systemctl daemon-reload
                 rm -rf "$INSTALL_DIR"
@@ -337,6 +360,7 @@ NGINX_EOF
 
 show_menu
 EOF
+fi
 
 chmod +x /usr/local/bin/sanaei-bridge
 
