@@ -687,7 +687,7 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
         setSupportTelegramIdInput(savedId);
         setSupportTelegramSaveMsg(
           savedId
-            ? `آیدی تلگرام پشتیبانی (@${savedId}) ذخیره شد ✅`
+            ? `آیدی تلگرام پشتیبانی (${savedId.startsWith('@') ? savedId : `@${savedId}`}) ذخیره شد ✅`
             : 'آیدی تلگرام پشتیبانی پاک شد ✅'
         );
         setTimeout(() => setSupportTelegramSaveMsg(null), 4000);
@@ -700,7 +700,6 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
       setIsSavingSupportTelegram(false);
     }
   };
-
   const handleSaveOnboardingSettings = async () => {
     setIsSavingOnboarding(true);
     setOnboardingSaveMsg(null);
@@ -2186,7 +2185,6 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({
               </div>
             )}
           </form>
-
           {/* Section 1: Onboarding & Free Trial Settings */}
           <div className="bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 shadow-[0_4px_20px_-4px_rgba(0,97,255,0.06)] space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">

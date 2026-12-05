@@ -36,6 +36,7 @@ import {
   KeyRound,
   Menu,
   Settings,
+  MessageCircle,
   X,
 } from 'lucide-react';
 import { SanaeiClient, SanaeiInbound, SanaeiPanelProfile } from './types/sanaei';
@@ -57,6 +58,7 @@ import { AddClientModal } from './components/AddClientModal';
 import { ClientConfigModal } from './components/ClientConfigModal';
 import { InboundDetailsModal } from './components/InboundDetailsModal';
 import { BridgeManagementView, BridgeManagementTab } from './components/BridgeManagementView';
+import { SupportTelegramSection } from './components/SupportTelegramSection';
 import { LoginView } from './components/LoginView';
 import { ResellerPortalView } from './components/ResellerPortalView';
 
@@ -79,7 +81,7 @@ const EMPTY_PROFILE_PLACEHOLDER: SanaeiPanelProfile = {
   onlineEmails: [],
 };
 
-type ActiveSection = 'inbounds' | 'bridge' | 'clients' | 'servers' | 'manual-connect';
+type ActiveSection = 'inbounds' | 'bridge' | 'clients' | 'servers' | 'manual-connect' | 'support';
 
 export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
@@ -783,6 +785,7 @@ export default function App() {
     if (activeSection === 'manual-connect') return 'اتصال دستی پنل';
     if (activeSection === 'clients') return 'همه کاربران';
     if (activeSection === 'servers') return 'سرورهای ذخیره شده';
+    if (activeSection === 'support') return 'پشتیبانی تلگرام';
     if (activeSection === 'bridge') {
       const t = bridgeTabRequest?.tab || 'dashboard';
       const map: Record<BridgeManagementTab, string> = {
@@ -805,7 +808,13 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FE] via-[#F6F9FF] to-[#EEF3FC] text-slate-900 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900 dark:text-slate-100">
       {/* AAA Glassmorphic Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-b border-slate-200/70 dark:border-slate-800/80 shadow-[0_4px_24px_-6px_rgba(15,23,42,0.06)]">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3">
+        <div
+          className={
+            activeSection === 'support'
+              ? 'w-full flex items-center justify-between gap-3 px-3 sm:px-5 lg:px-6 py-3'
+              : 'max-w-7xl mx-auto flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3'
+          }
+        >
           {/* Zone 1: Hamburger Button + Brand Title + Active Section Pill */}
           <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
             <button
@@ -1030,6 +1039,28 @@ export default function App() {
                       <span>تنظیمات</span>
                     </button>
                   </div>
+
+                  <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-400 dark:text-slate-500 px-1">ارتباط و پشتیبانی</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSection('support');
+                        setIsMainHamburgerOpen(false);
+                      }}
+                      className={`w-full px-3.5 py-2.5 text-xs font-bold rounded-xl flex items-center justify-between cursor-pointer transition-all ${
+                        activeSection === 'support'
+                          ? 'bg-gradient-to-l from-[#229ED9] to-[#0061FF] text-white shadow-md shadow-sky-500/20'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-[#E8F6FD] dark:hover:bg-slate-800 hover:text-[#1B8DC2]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>پشتیبانی تلگرام</span>
+                      </span>
+                      <ChevronLeft className="w-3.5 h-3.5 opacity-70" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Connected Sanaei Panels (Moved from Sidebar into Menu) */}
@@ -1156,7 +1187,13 @@ export default function App() {
       <div className="flex-1 flex flex-col">
 
         {/* Main Content Viewport */}
-        <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 overflow-x-hidden space-y-6">
+        <main
+          className={
+            activeSection === 'support'
+              ? 'flex-1 w-full px-3 sm:px-5 lg:px-6 py-4 sm:py-5 overflow-x-hidden space-y-4'
+              : 'flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 overflow-x-hidden space-y-6'
+          }
+        >
           {/* Notification Banner */}
           {toast && (
             <div
@@ -2192,6 +2229,8 @@ export default function App() {
           )}
 
           {/* SECTION 5: MOBILE APP BRIDGE (USERS, SIMULATOR, PROMPT & API DOCS) */}
+          {activeSection === 'support' && <SupportTelegramSection />}
+
           {activeSection === 'bridge' && (
             <BridgeManagementView
               onRefreshPanel={handleRefreshActivePanel}
