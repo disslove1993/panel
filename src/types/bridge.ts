@@ -149,6 +149,7 @@ export interface ResellerAccount {
   notes?: string;
   allowedInboundIds?: number[];
   plans: BridgePlan[];
+  supportTelegramId?: string;
   hasCustomBaseApk?: boolean;
   customApkBuiltAt?: number;
   customApkSize?: number;
@@ -198,6 +199,12 @@ export interface PanelAuthSession {
   brandName?: string;
 }
 
+/** نشست کاربر وارد‌شده (مدیر اصلی یا نماینده) */
+export interface AuthSessionUser extends PanelAuthSession {
+  id?: string;
+  name?: string;
+}
+
 export interface BridgeSettings {
   apiKey: string;
   adminUsername?: string;
@@ -231,6 +238,8 @@ export interface BridgeSettings {
   bankName: string;
   telegramBotToken: string;
   telegramAdminChatId: string;
+  supportTelegramId?: string;
+  supportTelegramEnabled?: boolean;
   // Reseller Wholesale Settings
   resellerDefaultPricePerGB?: number;
   resellerQuotaPackages?: ResellerQuotaPackage[];

@@ -731,11 +731,17 @@ export default function App() {
   if (!authSession) {
     return (
       <LoginView
-        needsSetup={authStatus.needsSetup}
-        defaultAdminUsername={authStatus.defaultAdminUsername}
-        isDark={isDark}
-        onToggleDark={() => setIsDark(!isDark)}
-        onAuthenticated={handleAuthenticated}
+        onLoginSuccess={(token, user) =>
+          handleAuthenticated({
+            token,
+            role: user?.role === 'reseller' ? 'reseller' : 'admin',
+            username: user?.username || '',
+            displayName: user?.displayName || user?.username || '',
+            resellerId: user?.resellerId,
+            resellerCode: user?.resellerCode,
+            brandName: user?.brandName,
+          })
+        }
       />
     );
   }

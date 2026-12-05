@@ -15,6 +15,7 @@ import {
   Loader2,
   LogOut,
   Moon,
+  MessageCircle,
   Plus,
   RefreshCw,
   Server,
@@ -41,6 +42,7 @@ import {
 } from '../types/bridge';
 import { formatBytes } from '../utils/sanaeiHelpers';
 import { authFetch, getAuthToken } from '../utils/authFetch';
+import { normalizeTelegramId } from './SupportTelegramSection';
 
 interface ResellerPortalViewProps {
   session: PanelAuthSession;
@@ -49,7 +51,7 @@ interface ResellerPortalViewProps {
   onLogout: () => void;
 }
 
-type ResellerTab = 'dashboard' | 'apk' | 'quota' | 'plans' | 'users' | 'security';
+type ResellerTab = 'dashboard' | 'apk' | 'quota' | 'plans' | 'users' | 'support' | 'security';
 
 export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
   session,
@@ -58,6 +60,13 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
   onLogout,
 }) => {
   const [activeTab, setActiveTab] = useState<ResellerTab>('dashboard');
+  const [supportIdInput, setSupportIdInput] = useState<string>('');
+  const [supportInfo, setSupportInfo] = useState<{
+    supportTelegramId: string;
+    supportTelegramLink: string;
+    supportTelegramSource: string;
+  }>({ supportTelegramId: '', supportTelegramLink: '', supportTelegramSource: 'none' });
+  const [isSavingSupport, setIsSavingSupport] = useState(false);
   const [reseller, setReseller] = useState<PublicResellerAccount | null>(null);
   const [users, setUsers] = useState<BridgeUser[]>([]);
   const [plans, setPlans] = useState<BridgePlan[]>([]);
@@ -175,6 +184,14 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
         if (data.paymentInfo) setPaymentInfo(data.paymentInfo);
         if (data.apkStatus) setApkStatus(data.apkStatus);
         if (data.mainPanelStatus) setMainPanelStatus(data.mainPanelStatus);
+        if (data.supportContact) {
+          setSupportInfo({
+            supportTelegramId: data.supportContact.supportTelegramId || '',
+            supportTelegramLink: data.supportContact.supportTelegramLink || '',
+            supportTelegramSource: data.supportContact.supportTelegramSource || 'none',
+          });
+          setSupportIdInput(data.reseller?.supportTelegramId || '');
+        }
         if (!selectedPackId && Array.isArray(data.quotaPackages) && data.quotaPackages.length > 0) {
           setSelectedPackId(data.quotaPackages[0].id);
         }
@@ -535,6 +552,7 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
             { id: 'quota', label: 'خرید حجم' },
             { id: 'plans', label: 'پلن‌های اپلیکیشن' },
             { id: 'users', label: 'کاربران من' },
+            { id: 'support', label: 'پشتیبانی تلگرام' },
           ].map((item) => (
             <button
               key={item.id}
@@ -594,6 +612,7 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
                 { id: 'quota', label: 'خرید حجم و سوابق', icon: ShoppingBag },
                 { id: 'plans', label: 'پلن‌های فروش اپلیکیشن', icon: Layers },
                 { id: 'users', label: `کاربران و صدور اشتراک (${users.length})`, icon: Users },
+                { id: 'support', label: 'پشتیبانی تلگرام', icon: MessageCircle },
                 { id: 'security', label: 'تغییر رمز عبور', icon: KeyRound },
               ].map((item) => {
                 const Icon = item.icon;
@@ -1456,6 +1475,115 @@ export const ResellerPortalView: React.FC<ResellerPortalViewProps> = ({
           )}
 
           {/* TAB 6: SECURITY */}
+          {activeTab === 'support' && (
+            <div className="max-w-2xl space-y-5">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+                <div className="flex items-start gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+                  <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center shrink-0">
+                    <MessageCircle className="w-5 h-5 text-sky-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">پشتیبانی تلگرام</h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      کاربران اپلیکیشن شما با دکمه پشتیبانی، مستقیم در تلگرام با شما گفتگو می‌کنند.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block">آیدی پشتیبانی فعال کاربران شما</span>
+                      <span className="text-sm font-bold font-mono text-slate-900 dark:text-slate-100" dir="ltr">
+                        {supportInfo.supportTelegramId || '— تنظیم نشده —'}
+                      </span>
+                    </div>
+                    <span
+                      className={`text-[10px] px-2 py-1 rounded-lg border font-bold ${
+                        supportInfo.supportTelegramSource === 'reseller'
+                          ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
+                          : supportInfo.supportTelegramSource === 'admin'
+                            ? 'bg-blue-500/10 text-blue-500 border-blue-500/30'
+                            : 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+                      }`}
+                    >
+                      {supportInfo.supportTelegramSource === 'reseller'
+                        ? 'آیدی اختصاصی شما'
+                        : supportInfo.supportTelegramSource === 'admin'
+                          ? 'آیدی مدیر اصلی'
+                          : 'تنظیم نشده'}
+                    </span>
+                  </div>
+                  {supportInfo.supportTelegramLink && (
+                    <a
+                      href={supportInfo.supportTelegramLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#229ED9] hover:bg-[#1e8bc0] text-white text-xs font-bold transition-colors"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      گفتگو در تلگرام
+                    </a>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                    آیدی تلگرام اختصاصی شما (اختیاری)
+                  </label>
+                  <div className="flex gap-2 flex-wrap">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={supportIdInput}
+                      onChange={(e) => setSupportIdInput(e.target.value)}
+                      placeholder="@my_support یا 123456789"
+                      className="flex-1 min-w-[200px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-slate-100 outline-none focus:border-[#0061FF]"
+                    />
+                    <button
+                      type="button"
+                      disabled={isSavingSupport}
+                      onClick={async () => {
+                        setIsSavingSupport(true);
+                        try {
+                          const res = await authFetch('/api/reseller/support-telegram', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ supportTelegramId: normalizeTelegramId(supportIdInput) }),
+                          });
+                          const data = await res.json();
+                          if (data?.success) {
+                            if (data.supportContact) {
+                              setSupportInfo({
+                                supportTelegramId: data.supportContact.supportTelegramId || '',
+                                supportTelegramLink: data.supportContact.supportTelegramLink || '',
+                                supportTelegramSource: data.supportContact.supportTelegramSource || 'none',
+                              });
+                            }
+                            showToast(data.message || 'ذخیره شد.', 'success');
+                          } else {
+                            showToast(data?.message || 'ذخیره انجام نشد.', 'error');
+                          }
+                        } catch (err: any) {
+                          showToast(err?.message || 'خطا در ارتباط با سرور', 'error');
+                        } finally {
+                          setIsSavingSupport(false);
+                        }
+                      }}
+                      className="px-5 py-2.5 rounded-xl bg-[#0061FF] hover:bg-[#0052d6] text-white text-xs font-bold disabled:opacity-50 inline-flex items-center gap-2"
+                    >
+                      {isSavingSupport ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                      ذخیره آیدی
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    اگر خالی بگذاری، کاربران به آیدی پشتیبانی مدیر اصلی هدایت می‌شوند.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'security' && (
             <div className="max-w-lg bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl p-6 space-y-4">
               <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">

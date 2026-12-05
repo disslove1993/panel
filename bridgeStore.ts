@@ -109,6 +109,8 @@ const DEFAULT_SETTINGS: BridgeSettings = {
   bankName: '',
   telegramBotToken: '',
   telegramAdminChatId: '',
+  supportTelegramId: '',
+  supportTelegramEnabled: true,
   plans: DEFAULT_PLANS,
   giftCodes: [
     {

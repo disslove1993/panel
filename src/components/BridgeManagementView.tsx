@@ -58,6 +58,7 @@ import {
 } from '../types/bridge';
 import { formatBytes } from '../utils/sanaeiHelpers';
 import { authFetch, getAuthToken } from '../utils/authFetch';
+import { SupportTelegramSection } from './SupportTelegramSection';
 
 interface BridgeManagementViewProps {
   onRefreshPanel: () => void;
@@ -133,6 +134,8 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
   })();
   const [cardToCardEnabled, setCardToCardEnabled] = useState<boolean>(savedC2C.cardToCardEnabled ?? true);
   const [bankCardNumber, setBankCardNumber] = useState<string>(savedC2C.bankCardNumber || '');
+  const [supportTelegramId, setSupportTelegramId] = useState<string>('');
+  const [supportTelegramEnabled, setSupportTelegramEnabled] = useState<boolean>(true);
   const [bankCardOwner, setBankCardOwner] = useState<string>(savedC2C.bankCardOwner || '');
   const [bankName, setBankName] = useState<string>(savedC2C.bankName || '');
   const [telegramBotToken, setTelegramBotToken] = useState<string>(savedC2C.telegramBotToken || '');
@@ -252,6 +255,12 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
         }
         if (data.settings?.zibalCallbackUrl !== undefined) {
           setZibalCallbackUrl(data.settings.zibalCallbackUrl);
+        }
+        if (data.settings?.supportTelegramId !== undefined) {
+          setSupportTelegramId(data.settings.supportTelegramId || '');
+        }
+        if (data.settings?.supportTelegramEnabled !== undefined) {
+          setSupportTelegramEnabled(data.settings.supportTelegramEnabled !== false);
         }
         let localC2C: any = {};
         try {
@@ -3596,6 +3605,32 @@ export const BridgeManagementView: React.FC<BridgeManagementViewProps> = ({ onRe
       {/* TAB 5: WALLET & GIFT CODES */}
       {activeTab === 'wallet' && (
         <div className="space-y-6">
+          {/* پشتیبانی تلگرام */}
+          <SupportTelegramSection
+            initialSupportId={supportTelegramId}
+            initialEnabled={supportTelegramEnabled}
+            onSave={async ({ supportTelegramId: newId, supportTelegramEnabled: newEnabled }) => {
+              try {
+                const res = await authFetch('/api/bridge/admin/settings', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    supportTelegramId: newId,
+                    supportTelegramEnabled: newEnabled,
+                  }),
+                });
+                const data = await res.json();
+                if (data?.success) {
+                  setSupportTelegramId(newId);
+                  setSupportTelegramEnabled(newEnabled);
+                  return { success: true, message: 'آیدی پشتیبانی تلگرام در سرور ذخیره شد.' };
+                }
+                return { success: false, message: data?.message || 'ذخیره در سرور انجام نشد.' };
+              } catch (err: any) {
+                return { success: false, message: err?.message || 'خطا در ارتباط با سرور' };
+              }
+            }}
+          />
           {/* Top Wallet Summary Cards - Edaca Style */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="p-5 bg-white dark:bg-slate-900 border border-[#E6EDFF] dark:border-slate-800 rounded-2xl shadow-sm shadow-blue-500/5 space-y-3">

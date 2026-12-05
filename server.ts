@@ -780,6 +780,43 @@ function getAdminAuthConfig(): {
   return { needsSetup: true, adminUsername: envUser, envConfigured: false };
 }
 
+/**
+ * آیدی تلگرام پشتیبانی را یکدست می‌کند:
+ * "@MySupport" / "MySupport" / "https://t.me/MySupport" / "123456789"
+ */
+function normalizeTelegramSupportId(raw: any): string {
+  let value = String(raw ?? '').trim();
+  if (!value) return '';
+  value = value.replace(/^https?:\/\/(t\.me|telegram\.me)\//i, '').replace(/^t\.me\//i, '');
+  value = value.split(/[?\s]/)[0];
+  if (value.startsWith('@')) value = value.slice(1);
+  value = value.replace(/^\/+|\/+$/g, '');
+  if (!value) return '';
+  if (/^-?\d+$/.test(value)) return value;
+  return `@${value}`;
+}
+
+function buildTelegramSupportLink(rawId: any): string {
+  const clean = normalizeTelegramSupportId(rawId);
+  if (!clean) return '';
+  return `https://t.me/${clean.replace(/^@/, '')}`;
+}
+
+/** آیدی پشتیبانی مؤثر: آیدی اختصاصی نماینده، وگرنه آیدی مدیر اصلی */
+function getSupportContactFor(reseller?: { supportTelegramId?: string } | null) {
+  const settings = bridgeStore.getSettings();
+  const enabled = settings.supportTelegramEnabled !== false;
+  const adminId = enabled ? normalizeTelegramSupportId(settings.supportTelegramId) : '';
+  const resellerOwnId = normalizeTelegramSupportId(reseller?.supportTelegramId);
+  const telegramId = resellerOwnId || adminId;
+  return {
+    supportTelegramId: telegramId,
+    supportTelegramLink: buildTelegramSupportLink(telegramId),
+    supportTelegramEnabled: enabled,
+    supportTelegramSource: resellerOwnId ? 'reseller' : adminId ? 'admin' : 'none',
+  };
+}
+
 function sanitizePublicSettings(settings: any) {
   const { adminPasswordHash: _h, adminPassword: _p, sanaeiCachedInbounds: _ci, ...safe } = settings || {};
   return safe;
@@ -1478,6 +1515,12 @@ async function startServer() {
   // MOBILE APP BRIDGE API ENDPOINTS
   // ==========================================
 
+  // Public: آیدی پشتیبانی تلگرام برای پنل و اپلیکیشن‌ها
+  app.get('/api/support/telegram', (req, res) => {
+    const reseller = resolveResellerFromRequest(req);
+    res.json({ success: true, ...getSupportContactFor(reseller || null) });
+  });
+
   // 0. App Branding & Reseller Context Check (Called on app startup)
   app.get('/api/bridge/app-config', (req, res) => {
     const reseller = resolveResellerFromRequest(req);
@@ -1492,6 +1535,7 @@ async function startServer() {
         resellerActive: reseller.status === 'active',
         quotaRemainingGB: pub.quotaRemainingGB,
         plans,
+        ...getSupportContactFor(reseller),
       });
     }
     return res.json({
@@ -1502,6 +1546,7 @@ async function startServer() {
       resellerActive: true,
       quotaRemainingGB: null,
       plans: bridgeStore.getPlans(),
+      ...getSupportContactFor(null),
     });
   });
 
@@ -1526,12 +1571,14 @@ async function startServer() {
         brandName: reseller.brandName,
         resellerQuotaRemainingGB: pub.quotaRemainingGB,
         plans,
+        ...getSupportContactFor(reseller),
       });
     }
     res.json({
       success: true,
       isResellerApp: false,
       plans: bridgeStore.getPlans(),
+      ...getSupportContactFor(null),
     });
   });
 
@@ -1647,6 +1694,7 @@ async function startServer() {
         availablePlans: userReseller ? bridgeStore.getResellerPlans(userReseller.id) : bridgeStore.getPlans(),
         resellerCode: userReseller?.resellerCode || '',
         brandName: userReseller?.brandName || '',
+        ...getSupportContactFor(userReseller || null),
       });
     } catch (err: any) {
       res.status(500).json({
@@ -1686,6 +1734,7 @@ async function startServer() {
       configUri: isSubActive ? user.subscription?.configUri || '' : '',
       hasActiveSubscription: isSubActive,
       plans: bridgeStore.getPlans(),
+      ...getSupportContactFor(user.resellerId ? bridgeStore.findResellerById(user.resellerId) : null),
     });
   });
 
@@ -2159,6 +2208,7 @@ async function startServer() {
         success: true,
         servers: formatted,
         activeInboundId: activeInboundId ?? null,
+        ...getSupportContactFor(reseller || null),
       });
     } catch (err: any) {
       res.status(500).json({
@@ -2988,6 +3038,8 @@ async function startServer() {
        botToken,
       telegramAdminChatId,
       adminChatId,
+      supportTelegramId,
+      supportTelegramEnabled,
       plans,
       walletPackages,
       giftCodes,
@@ -2995,6 +3047,8 @@ async function startServer() {
 
     const finalBotToken = telegramBotToken !== undefined ? telegramBotToken : botToken;
     const finalAdminChatId = telegramAdminChatId !== undefined ? telegramAdminChatId : adminChatId;
+    const finalSupportTelegramId =
+      supportTelegramId !== undefined ? normalizeTelegramSupportId(supportTelegramId) : undefined;
 
     const parsedWelcomeTokens = welcomeTokens !== undefined ? Math.max(0, Number(welcomeTokens)) : undefined;
     const parsedTrialGB = freeTrialTrafficGB !== undefined ? Math.max(0, Number(freeTrialTrafficGB)) : undefined;
@@ -3032,6 +3086,8 @@ async function startServer() {
       ...(bankName !== undefined ? { bankName: String(bankName).trim() } : {}),
       ...(finalBotToken !== undefined ? { telegramBotToken: String(finalBotToken).trim() } : {}),
       ...(finalAdminChatId !== undefined ? { telegramAdminChatId: String(finalAdminChatId).trim() } : {}),
+      ...(finalSupportTelegramId !== undefined ? { supportTelegramId: finalSupportTelegramId } : {}),
+      ...(supportTelegramEnabled !== undefined ? { supportTelegramEnabled: Boolean(supportTelegramEnabled) } : {}),
       ...(Array.isArray(plans) ? { plans } : {}),
       ...(Array.isArray(walletPackages) ? { walletPackages } : {}),
       ...(Array.isArray(giftCodes) ? { giftCodes } : {}),
@@ -3969,6 +4025,9 @@ async function startServer() {
     if (req.body.newPassword && String(req.body.newPassword).length >= 4) {
       patch.passwordHash = hashPassword(String(req.body.newPassword));
     }
+    if (req.body.supportTelegramId !== undefined) {
+      patch.supportTelegramId = normalizeTelegramSupportId(req.body.supportTelegramId);
+    }
     const updated = bridgeStore.updateReseller(resellerId, patch);
     res.json({
       success: true,
@@ -4125,6 +4184,7 @@ async function startServer() {
         reseller: bridgeStore.toPublicReseller(reseller),
         users,
         plans: bridgeStore.getResellerPlans(reseller.id),
+        supportContact: getSupportContactFor(reseller),
         servers,
         mainPanelStatus: {
           configured: panelDetail.configured,
@@ -4162,6 +4222,27 @@ async function startServer() {
     } catch (err: any) {
       res.status(500).json({ success: false, message: err?.message || 'خطا در دریافت اطلاعات پنل نمایندگی' });
     }
+  });
+
+  // آیدی تلگرام پشتیبانی نمایندگی (برای ارتباط کاربران با نماینده)
+  app.post('/api/reseller/support-telegram', (req, res) => {
+    const auth = (req as any).auth as AuthTokenPayload;
+    const resellerId = auth.role === 'reseller' ? auth.resellerId : String(req.body?.resellerId || '');
+    const reseller = resellerId ? bridgeStore.findResellerById(resellerId) : undefined;
+    if (!reseller) {
+      return res.status(404).json({ success: false, message: 'حساب نمایندگی یافت نشد.' });
+    }
+    const rawId = req.body?.supportTelegramId;
+    const cleanId = rawId !== undefined ? normalizeTelegramSupportId(rawId) : undefined;
+    const updated = bridgeStore.updateReseller(reseller.id, {
+      ...(cleanId !== undefined ? { supportTelegramId: cleanId } : {}),
+    });
+    res.json({
+      success: true,
+      message: cleanId ? 'آیدی پشتیبانی تلگرام نمایندگی ذخیره شد.' : 'آیدی پشتیبانی نمایندگی حذف شد.',
+      supportContact: getSupportContactFor(updated || reseller),
+      reseller: updated ? bridgeStore.toPublicReseller(updated) : undefined,
+    });
   });
 
   app.post('/api/reseller/plans/save', (req, res) => {
