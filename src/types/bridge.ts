@@ -69,42 +69,6 @@ export interface BridgeUser {
   subscription?: BridgeUserSubscription;
 }
 
-export type AuthRole = 'admin' | 'reseller';
-
-export interface AuthSessionUser {
-  role: AuthRole;
-  id: string;
-  username: string;
-  name: string;
-}
-
-export interface BridgeReseller {
-  id: string;
-  username: string;
-  password: string;
-  name: string;
-  isActive: boolean;
-  connectionCode: string;
-  allowedInboundIds: number[];
-  totalQuotaBytes: number;
-  usedQuotaBytes: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface ResellerQuotaPurchase {
-  id: string;
-  resellerId: string;
-  resellerUsername: string;
-  amountGB: number;
-  amountBytes: number;
-  type: 'request' | 'admin_topup' | 'initial';
-  status: 'pending' | 'approved' | 'rejected';
-  note?: string;
-  createdAt: number;
-  reviewedAt?: number;
-}
-
 export interface BridgeServerItem {
   id: number;
   inboundId: number;
@@ -160,16 +124,97 @@ export interface BridgeCardTransferOrder {
   rejectionReason?: string;
   reviewedAt?: number;
   telegramMessageId?: number;
+  resellerId?: string;
+  resellerCode?: string;
+  resellerBrandName?: string;
   createdAt: number;
+}
+
+export interface ResellerQuotaPackage {
+  id: string;
+  title: string;
+  trafficGB: number;
+  priceTomans: number;
+  isPopular?: boolean;
+}
+
+export interface ResellerAccount {
+  id: string;
+  username: string;
+  passwordHash: string;
+  displayName: string;
+  brandName: string;
+  resellerCode: string;
+  status: 'active' | 'suspended';
+  quotaTotalGB: number;
+  quotaUsedGB: number;
+  pricePerGBTomans: number;
+  notes?: string;
+  allowedInboundIds?: number[];
+  plans: BridgePlan[];
+  cardToCardEnabled?: boolean;
+  bankCardNumber?: string;
+  bankCardOwner?: string;
+  bankName?: string;
+  telegramBotToken?: string;
+  telegramAdminChatId?: string;
+  walletPackages?: BridgeWalletPackage[];
+  hasCustomBaseApk?: boolean;
+  customApkBuiltAt?: number;
+  customApkSize?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PublicResellerAccount extends Omit<ResellerAccount, 'passwordHash' | 'telegramBotToken'> {
+  quotaRemainingGB: number;
+  usersCount: number;
+  activeSubscriptionsCount: number;
+  telegramBotConfigured?: boolean;
+}
+
+export interface ResellerQuotaOrder {
+  id: string;
+  resellerId: string;
+  resellerUsername: string;
+  resellerBrandName: string;
+  trafficGB: number;
+  amountTomans: number;
+  paymentRef?: string;
+  notes?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
+  createdAt: number;
+  reviewedAt?: number;
+}
+
+export interface ResellerQuotaLog {
+  id: string;
+  resellerId: string;
+  resellerBrandName?: string;
+  type: 'admin_grant' | 'admin_deduct' | 'order_approved' | 'user_purchase';
+  deltaGB: number;
+  balanceAfterGB: number;
+  description: string;
+  createdAt: number;
+}
+
+export interface PanelAuthSession {
+  token?: string;
+  role: 'admin' | 'reseller';
+  username: string;
+  displayName: string;
+  resellerId?: string;
+  resellerCode?: string;
+  brandName?: string;
 }
 
 export interface BridgeSettings {
   apiKey: string;
-  authSecret?: string;
-  adminUsername?: string;
-  adminPassword?: string;
   brandName?: string;
-  appBrandName?: string;
+  adminUsername?: string;
+  adminPasswordHash?: string;
+  adminPassword?: string;
   defaultInboundId: number;
   welcomeTokens: number;
   freeTrialTrafficGB?: number;
@@ -178,6 +223,12 @@ export interface BridgeSettings {
   sanaeiWebBasePath: string;
   sanaeiUsername: string;
   sanaeiPassword: string;
+  sanaeiApiToken?: string;
+  sanaeiTwoFactorCode?: string;
+  sanaeiSessionCookie?: string;
+  sanaeiCachedInbounds?: any[];
+  sanaeiLastError?: string;
+  sanaeiLastSyncAt?: number;
   allowInsecure: boolean;
   plans: BridgePlan[];
   walletPackages?: BridgeWalletPackage[];
@@ -192,6 +243,10 @@ export interface BridgeSettings {
   bankName: string;
   telegramBotToken: string;
   telegramAdminChatId: string;
+  supportTelegramId?: string;
+  // Reseller Wholesale Settings
+  resellerDefaultPricePerGB?: number;
+  resellerQuotaPackages?: ResellerQuotaPackage[];
 }
 
 

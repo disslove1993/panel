@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import crypto from 'crypto';
 import {
   BridgePlan,
   BridgeSettings,
@@ -11,8 +11,11 @@ import {
   BridgePaymentOrder,
   BridgeCardTransferOrder,
   BridgeWalletPackage,
-  BridgeReseller,
-  ResellerQuotaPurchase,
+  ResellerAccount,
+  PublicResellerAccount,
+  ResellerQuotaOrder,
+  ResellerQuotaLog,
+  ResellerQuotaPackage,
 } from './src/types/bridge';
 
 const __storeDir = (() => {
@@ -70,12 +73,17 @@ const DEFAULT_PLANS: BridgePlan[] = [
   },
 ];
 
+export const DEFAULT_RESELLER_QUOTA_PACKAGES: ResellerQuotaPackage[] = [
+  { id: 'rpack_100', title: 'بسته ۱۰۰ گیگابایت عمده', trafficGB: 100, priceTomans: 250000, isPopular: false },
+  { id: 'rpack_250', title: 'بسته ۲۵۰ گیگابایت عمده', trafficGB: 250, priceTomans: 575000, isPopular: true },
+  { id: 'rpack_500', title: 'بسته ۵۰۰ گیگابایت عمده', trafficGB: 500, priceTomans: 1050000, isPopular: false },
+  { id: 'rpack_1000', title: 'بسته ۱ ترابایت (۱۰۰۰ GB)', trafficGB: 1000, priceTomans: 1900000, isPopular: false },
+];
+
 const DEFAULT_SETTINGS: BridgeSettings = {
   apiKey: 'bridge_secret_key_2026',
   adminUsername: 'admin',
-  adminPassword: 'admin',
-  brandName: 'چشمک VPN',
-  appBrandName: 'چشمک VPN',
+  adminPassword: '',
   defaultInboundId: 1,
   welcomeTokens: 1000,
   freeTrialTrafficGB: 1,
@@ -84,6 +92,12 @@ const DEFAULT_SETTINGS: BridgeSettings = {
   sanaeiWebBasePath: '/',
   sanaeiUsername: '',
   sanaeiPassword: '',
+  sanaeiApiToken: '',
+  sanaeiTwoFactorCode: '',
+  sanaeiSessionCookie: '',
+  sanaeiCachedInbounds: [],
+  sanaeiLastError: '',
+  sanaeiLastSyncAt: 0,
   allowInsecure: true,
   zibalMerchant: '',
   zibalEnabled: true,
@@ -95,6 +109,7 @@ const DEFAULT_SETTINGS: BridgeSettings = {
   bankName: '',
   telegramBotToken: '',
   telegramAdminChatId: '',
+  supportTelegramId: '',
   plans: DEFAULT_PLANS,
   giftCodes: [
     {
@@ -116,6 +131,8 @@ const DEFAULT_SETTINGS: BridgeSettings = {
       createdAt: Date.now(),
     },
   ],
+  resellerDefaultPricePerGB: 2500,
+  resellerQuotaPackages: DEFAULT_RESELLER_QUOTA_PACKAGES,
 };
 
 export const WALLET_PACKAGES = [
@@ -160,8 +177,9 @@ interface BridgeDatabase {
   redeemedCodes?: Record<string, string[]>; // code -> array of userIds
   orders?: Record<string, BridgePaymentOrder>;
   cardOrders?: Record<string, BridgeCardTransferOrder>;
-  resellers?: Record<string, BridgeReseller>;
-  resellerQuotaPurchases?: ResellerQuotaPurchase[];
+  resellers?: Record<string, ResellerAccount>;
+  resellerQuotaOrders?: Record<string, ResellerQuotaOrder>;
+  resellerQuotaLogs?: ResellerQuotaLog[];
 }
 
 class BridgeStoreManager {
@@ -169,10 +187,6 @@ class BridgeStoreManager {
 
   constructor() {
     this.data = this.loadFromDisk();
-    if (!this.data.settings.authSecret) {
-      this.data.settings.authSecret = crypto.randomBytes(32).toString('hex');
-      this.saveToDisk();
-    }
   }
 
   private loadFromDisk(): BridgeDatabase {
@@ -188,7 +202,8 @@ class BridgeStoreManager {
           orders: parsed.orders || {},
           cardOrders: parsed.cardOrders || {},
           resellers: parsed.resellers || {},
-          resellerQuotaPurchases: parsed.resellerQuotaPurchases || [],
+          resellerQuotaOrders: parsed.resellerQuotaOrders || {},
+          resellerQuotaLogs: parsed.resellerQuotaLogs || [],
         };
       }
     } catch (err) {
@@ -202,7 +217,8 @@ class BridgeStoreManager {
       orders: {},
       cardOrders: {},
       resellers: {},
-      resellerQuotaPurchases: [],
+      resellerQuotaOrders: {},
+      resellerQuotaLogs: [],
     };
   }
 
@@ -357,11 +373,6 @@ class BridgeStoreManager {
     const email = payload.email.trim();
     const existing = this.findUserByIdOrEmail(email);
     if (existing) {
-      if (payload.resellerId && !existing.resellerId) {
-        existing.resellerId = payload.resellerId;
-        existing.resellerCode = payload.resellerCode;
-        this.saveToDisk();
-      }
       return existing;
     }
 
@@ -375,8 +386,8 @@ class BridgeStoreManager {
       name: payload.name?.trim() || email.split('@')[0] || 'User',
       tokens: initialTokens,
       deviceId: payload.deviceId || '',
-      resellerId: payload.resellerId,
-      resellerCode: payload.resellerCode,
+      ...(payload.resellerId ? { resellerId: payload.resellerId } : {}),
+      ...(payload.resellerCode ? { resellerCode: payload.resellerCode } : {}),
       registeredAt: now,
       lastActiveAt: now,
       subscription: {
@@ -658,280 +669,348 @@ class BridgeStoreManager {
     };
   }
 
-  // --- Auth Secret ---
-  getAuthSecret(): string {
-    if (!this.data.settings.authSecret) {
-      this.data.settings.authSecret = crypto.randomBytes(32).toString('hex');
-      this.saveToDisk();
-    }
-    return this.data.settings.authSecret;
-  }
-
   // --- Resellers Management ---
-  private generateResellerCode(username: string): string {
-    const clean = username.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6) || 'RSL';
-    const rand = crypto.randomBytes(4).toString('hex').toUpperCase();
-    return `RSL-${clean}-${rand}`;
+  private generateUniqueResellerCode(): string {
+    for (let i = 0; i < 20; i++) {
+      const code = `RES-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      if (!this.findResellerByCode(code)) {
+        return code;
+      }
+    }
+    return `RES-${Date.now().toString(36).toUpperCase()}`;
   }
 
-  getAllResellers(): BridgeReseller[] {
+  toPublicReseller(r: ResellerAccount): PublicResellerAccount {
+    const { passwordHash: _ph, telegramBotToken, ...rest } = r;
+    const users = this.getResellerUsers(r.id);
+    const activeSubs = users.filter((u) => u.subscription?.status === 'active').length;
+    const quotaRemainingGB = Math.max(0, Number(((r.quotaTotalGB || 0) - (r.quotaUsedGB || 0)).toFixed(2)));
+    return {
+      ...rest,
+      quotaRemainingGB,
+      usersCount: users.length,
+      activeSubscriptionsCount: activeSubs,
+      telegramBotConfigured: Boolean(telegramBotToken && r.telegramAdminChatId),
+    };
+  }
+
+  getAllResellers(): PublicResellerAccount[] {
     if (!this.data.resellers) return [];
-    return Object.values(this.data.resellers).sort((a, b) => b.createdAt - a.createdAt);
+    return Object.values(this.data.resellers)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((r) => this.toPublicReseller(r));
   }
 
-  getResellerById(id: string): BridgeReseller | undefined {
-    return this.data.resellers ? this.data.resellers[id] : undefined;
+  getActiveTelegramBotTokens(): string[] {
+    const tokens = new Set<string>();
+    const mainToken = String(this.data.settings.telegramBotToken || '').trim();
+    if (mainToken) tokens.add(mainToken);
+    if (this.data.resellers) {
+      for (const r of Object.values(this.data.resellers)) {
+        if (r.status === 'active' && r.telegramBotToken && r.telegramAdminChatId) {
+          const clean = String(r.telegramBotToken).trim();
+          if (clean) tokens.add(clean);
+        }
+      }
+    }
+    return Array.from(tokens);
   }
 
-  findResellerByUsername(username: string): BridgeReseller | undefined {
-    if (!this.data.resellers) return undefined;
+  findResellerById(id: string): ResellerAccount | undefined {
+    if (!id || !this.data.resellers) return undefined;
+    return this.data.resellers[id];
+  }
+
+  findResellerByUsername(username: string): ResellerAccount | undefined {
+    if (!username || !this.data.resellers) return undefined;
     const clean = username.trim().toLowerCase();
     return Object.values(this.data.resellers).find((r) => r.username.toLowerCase() === clean);
   }
 
-  findResellerByConnectionCode(code: string): BridgeReseller | undefined {
-    if (!this.data.resellers || !code) return undefined;
-    const clean = code.trim();
-    return Object.values(this.data.resellers).find(
-      (r) => r.connectionCode === clean || r.id === clean
-    );
+  findResellerByCode(code: string): ResellerAccount | undefined {
+    if (!code || !this.data.resellers) return undefined;
+    const clean = code.trim().toUpperCase();
+    return Object.values(this.data.resellers).find((r) => r.resellerCode.toUpperCase() === clean);
   }
 
-  createReseller(params: {
+  createReseller(payload: {
     username: string;
-    password: string;
-    name?: string;
-    allowedInboundIds: number[];
-    initialQuotaGB: number;
-  }): BridgeReseller {
+    passwordHash: string;
+    displayName: string;
+    brandName: string;
+    resellerCode?: string;
+    quotaTotalGB: number;
+    pricePerGBTomans?: number;
+    notes?: string;
+    allowedInboundIds?: number[];
+  }): ResellerAccount {
     if (!this.data.resellers) this.data.resellers = {};
-    const cleanUsername = params.username.trim().toLowerCase();
-    if (!cleanUsername) {
-      throw new Error('نام کاربری نماینده الزامی است.');
-    }
-    if (!params.password || params.password.length < 3) {
-      throw new Error('رمز عبور نماینده باید حداقل ۳ کاراکتر باشد.');
-    }
-    if (this.findResellerByUsername(cleanUsername)) {
-      throw new Error(`نماینده با نام کاربری «${cleanUsername}» قبلاً ثبت شده است.`);
-    }
-
     const now = Date.now();
-    const id = `rsl_${now}_${Math.random().toString(36).substring(2, 6)}`;
-    const quotaGB = Math.max(0, Number(params.initialQuotaGB) || 0);
-    const quotaBytes = Math.round(quotaGB * 1024 * 1024 * 1024);
-    const allowedIds = Array.from(
-      new Set(
-        (params.allowedInboundIds || [])
-          .map((n) => Number(n))
-          .filter((n) => Number.isFinite(n) && n > 0)
-      )
-    );
+    const id = `res_${now}_${crypto.randomBytes(2).toString('hex')}`;
+    const code = (payload.resellerCode || '').trim().toUpperCase() || this.generateUniqueResellerCode();
+    const initialPlans: BridgePlan[] = this.getPlans()
+      .filter((p) => p.trafficGB > 0)
+      .map((p) => ({ ...p, id: `${id}_${p.id}` }));
+    const cleanAllowedIds = Array.isArray(payload.allowedInboundIds)
+      ? Array.from(new Set(payload.allowedInboundIds.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)))
+      : [];
 
-    const reseller: BridgeReseller = {
+    const account: ResellerAccount = {
       id,
-      username: cleanUsername,
-      password: params.password,
-      name: params.name?.trim() || cleanUsername,
-      isActive: true,
-      connectionCode: this.generateResellerCode(cleanUsername),
-      allowedInboundIds: allowedIds,
-      totalQuotaBytes: quotaBytes,
-      usedQuotaBytes: 0,
+      username: payload.username.trim().toLowerCase(),
+      passwordHash: payload.passwordHash,
+      displayName: payload.displayName.trim(),
+      brandName: payload.brandName.trim(),
+      resellerCode: code,
+      status: 'active',
+      quotaTotalGB: Math.max(0, Number(payload.quotaTotalGB) || 0),
+      quotaUsedGB: 0,
+      pricePerGBTomans:
+        payload.pricePerGBTomans !== undefined
+          ? Math.max(0, Number(payload.pricePerGBTomans) || 0)
+          : this.data.settings.resellerDefaultPricePerGB || 2500,
+      notes: payload.notes || '',
+      allowedInboundIds: cleanAllowedIds,
+      plans: initialPlans,
       createdAt: now,
       updatedAt: now,
     };
 
-    this.data.resellers[id] = reseller;
-
-    if (quotaGB > 0) {
-      if (!this.data.resellerQuotaPurchases) this.data.resellerQuotaPurchases = [];
-      this.data.resellerQuotaPurchases.unshift({
-        id: `rqp_${now}_${Math.random().toString(36).substring(2, 6)}`,
-        resellerId: id,
-        resellerUsername: cleanUsername,
-        amountGB: quotaGB,
-        amountBytes: quotaBytes,
-        type: 'initial',
-        status: 'approved',
-        note: 'سهمیه اولیه هنگام ایجاد حساب نماینده',
-        createdAt: now,
-        reviewedAt: now,
+    this.data.resellers[id] = account;
+    if (account.quotaTotalGB > 0) {
+      this.addResellerQuotaLog({
+        resellerId: account.id,
+        resellerBrandName: account.brandName,
+        type: 'admin_grant',
+        deltaGB: account.quotaTotalGB,
+        balanceAfterGB: account.quotaTotalGB,
+        description: `تخصیص اولیه ${account.quotaTotalGB} GB هنگام ساخت حساب نمایندگی`,
       });
     }
-
     this.saveToDisk();
-    return reseller;
+    return account;
   }
 
-  updateReseller(id: string, partial: Partial<BridgeReseller>): BridgeReseller | undefined {
-    const existing = this.getResellerById(id);
-    if (!existing) return undefined;
-    const updated: BridgeReseller = {
-      ...existing,
-      ...partial,
-      id: existing.id,
+  updateReseller(id: string, patch: Partial<ResellerAccount>): ResellerAccount | undefined {
+    if (!this.data.resellers || !this.data.resellers[id]) return undefined;
+    this.data.resellers[id] = {
+      ...this.data.resellers[id],
+      ...patch,
       updatedAt: Date.now(),
     };
-    if (partial.allowedInboundIds) {
-      updated.allowedInboundIds = Array.from(
-        new Set(
-          partial.allowedInboundIds
-            .map((n) => Number(n))
-            .filter((n) => Number.isFinite(n) && n > 0)
-        )
-      );
-    }
-    this.data.resellers![id] = updated;
     this.saveToDisk();
-    return updated;
+    return this.data.resellers[id];
   }
 
   deleteReseller(id: string): boolean {
-    if (this.data.resellers && this.data.resellers[id]) {
-      delete this.data.resellers[id];
-      this.saveToDisk();
-      return true;
-    }
-    return false;
-  }
-
-  regenerateResellerConnectionCode(id: string): BridgeReseller | undefined {
-    const existing = this.getResellerById(id);
-    if (!existing) return undefined;
-    return this.updateReseller(id, {
-      connectionCode: this.generateResellerCode(existing.username),
-    });
-  }
-
-  topupResellerQuota(
-    id: string,
-    amountGB: number,
-    note?: string
-  ): { reseller: BridgeReseller; purchase: ResellerQuotaPurchase } | undefined {
-    const existing = this.getResellerById(id);
-    if (!existing) return undefined;
-    const gb = Number(amountGB);
-    if (!Number.isFinite(gb) || gb <= 0) {
-      throw new Error('مقدار حجم باید بیشتر از صفر باشد.');
-    }
-    const addBytes = Math.round(gb * 1024 * 1024 * 1024);
-    const now = Date.now();
-    const updated = this.updateReseller(id, {
-      totalQuotaBytes: (existing.totalQuotaBytes || 0) + addBytes,
-    })!;
-
-    if (!this.data.resellerQuotaPurchases) this.data.resellerQuotaPurchases = [];
-    const purchase: ResellerQuotaPurchase = {
-      id: `rqp_${now}_${Math.random().toString(36).substring(2, 6)}`,
-      resellerId: id,
-      resellerUsername: existing.username,
-      amountGB: gb,
-      amountBytes: addBytes,
-      type: 'admin_topup',
-      status: 'approved',
-      note: note?.trim() || 'افزایش حجم توسط مدیر کل',
-      createdAt: now,
-      reviewedAt: now,
-    };
-    this.data.resellerQuotaPurchases.unshift(purchase);
+    if (!this.data.resellers || !this.data.resellers[id]) return false;
+    delete this.data.resellers[id];
     this.saveToDisk();
-    return { reseller: updated, purchase };
+    return true;
   }
 
-  deductResellerQuota(id: string, bytes: number): BridgeReseller | undefined {
-    const existing = this.getResellerById(id);
-    if (!existing) return undefined;
-    const addUsed = Math.max(0, Number(bytes) || 0);
-    return this.updateReseller(id, {
-      usedQuotaBytes: (existing.usedQuotaBytes || 0) + addUsed,
-    });
-  }
-
-  createResellerQuotaRequest(
-    resellerId: string,
-    amountGB: number,
-    note?: string
-  ): ResellerQuotaPurchase | undefined {
-    const reseller = this.getResellerById(resellerId);
-    if (!reseller) return undefined;
-    const gb = Number(amountGB);
-    if (!Number.isFinite(gb) || gb <= 0) {
-      throw new Error('مقدار حجم درخواستی باید بیشتر از صفر باشد.');
-    }
-    const now = Date.now();
-    const purchase: ResellerQuotaPurchase = {
-      id: `rqp_${now}_${Math.random().toString(36).substring(2, 6)}`,
-      resellerId,
-      resellerUsername: reseller.username,
-      amountGB: gb,
-      amountBytes: Math.round(gb * 1024 * 1024 * 1024),
-      type: 'request',
-      status: 'pending',
-      note: note?.trim() || 'درخواست خرید حجم از پنل نماینده',
-      createdAt: now,
-    };
-    if (!this.data.resellerQuotaPurchases) this.data.resellerQuotaPurchases = [];
-    this.data.resellerQuotaPurchases.unshift(purchase);
-    this.saveToDisk();
-    return purchase;
-  }
-
-  reviewResellerQuotaRequest(
-    purchaseId: string,
-    action: 'approve' | 'reject'
-  ): { success: boolean; purchase?: ResellerQuotaPurchase; reseller?: BridgeReseller; message: string } {
-    if (!this.data.resellerQuotaPurchases) {
-      return { success: false, message: 'درخواست یافت نشد.' };
-    }
-    const purchase = this.data.resellerQuotaPurchases.find((p) => p.id === purchaseId);
-    if (!purchase) {
-      return { success: false, message: 'درخواست خرید حجم یافت نشد.' };
-    }
-    if (purchase.status !== 'pending') {
-      return { success: false, message: 'این درخواست قبلاً بررسی شده است.' };
-    }
-
-    const now = Date.now();
-    if (action === 'approve') {
-      const reseller = this.getResellerById(purchase.resellerId);
-      if (!reseller) {
-        return { success: false, message: 'حساب نماینده یافت نشد.' };
-      }
-      purchase.status = 'approved';
-      purchase.reviewedAt = now;
-      const updatedReseller = this.updateReseller(reseller.id, {
-        totalQuotaBytes: (reseller.totalQuotaBytes || 0) + purchase.amountBytes,
-      })!;
-      this.saveToDisk();
-      return {
-        success: true,
-        purchase,
-        reseller: updatedReseller,
-        message: `درخواست ${purchase.amountGB} گیگابایت تایید و به سهمیه نماینده اضافه شد.`,
-      };
-    } else {
-      purchase.status = 'rejected';
-      purchase.reviewedAt = now;
-      this.saveToDisk();
-      return {
-        success: true,
-        purchase,
-        message: 'درخواست خرید حجم رد شد.',
-      };
-    }
-  }
-
-  getResellerQuotaPurchases(resellerId?: string): ResellerQuotaPurchase[] {
-    const list = this.data.resellerQuotaPurchases || [];
-    if (!resellerId) return list;
-    return list.filter((p) => p.resellerId === resellerId);
-  }
-
-  getUsersByReseller(resellerId: string): BridgeUser[] {
+  getResellerUsers(resellerId: string): BridgeUser[] {
     return Object.values(this.data.users)
       .filter((u) => u.resellerId === resellerId)
-      .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+      .sort((a, b) => b.registeredAt - a.registeredAt);
+  }
+
+  getResellerPlans(resellerId: string): BridgePlan[] {
+    const r = this.findResellerById(resellerId);
+    if (!r) return this.getPlans();
+    if (Array.isArray(r.plans) && r.plans.length > 0) {
+      return r.plans;
+    }
+    return this.getPlans();
+  }
+
+  saveResellerPlans(resellerId: string, plans: BridgePlan[]): BridgePlan[] {
+    const r = this.findResellerById(resellerId);
+    if (!r) return [];
+    r.plans = plans;
+    r.updatedAt = Date.now();
+    this.saveToDisk();
+    return r.plans;
+  }
+
+  getResellerWalletPackages(resellerId: string): BridgeWalletPackage[] {
+    const r = this.findResellerById(resellerId);
+    if (r && Array.isArray(r.walletPackages) && r.walletPackages.length > 0) {
+      return r.walletPackages;
+    }
+    return this.getWalletPackages();
+  }
+
+  saveResellerWalletPackages(resellerId: string, packages: BridgeWalletPackage[]): BridgeWalletPackage[] {
+    const r = this.findResellerById(resellerId);
+    if (!r) return [];
+    r.walletPackages = packages;
+    r.updatedAt = Date.now();
+    this.saveToDisk();
+    return r.walletPackages;
+  }
+
+  getResellerCardOrders(resellerId: string): BridgeCardTransferOrder[] {
+    if (!this.data.cardOrders) return [];
+    return Object.values(this.data.cardOrders)
+      .filter((o) => {
+        if (o.resellerId) return o.resellerId === resellerId;
+        const user = this.findUserByIdOrEmail(o.userId || o.userEmail);
+        return Boolean(user && user.resellerId === resellerId);
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  private addResellerQuotaLog(item: Omit<ResellerQuotaLog, 'id' | 'createdAt'>): ResellerQuotaLog {
+    if (!this.data.resellerQuotaLogs) this.data.resellerQuotaLogs = [];
+    const entry: ResellerQuotaLog = {
+      id: `rlog_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      ...item,
+      createdAt: Date.now(),
+    };
+    this.data.resellerQuotaLogs.unshift(entry);
+    if (this.data.resellerQuotaLogs.length > 1000) {
+      this.data.resellerQuotaLogs = this.data.resellerQuotaLogs.slice(0, 1000);
+    }
+    return entry;
+  }
+
+  getResellerQuotaLogs(resellerId?: string): ResellerQuotaLog[] {
+    const list = this.data.resellerQuotaLogs || [];
+    if (!resellerId) return list;
+    return list.filter((l) => l.resellerId === resellerId);
+  }
+
+  adjustResellerQuota(
+    resellerId: string,
+    deltaGB: number,
+    type: ResellerQuotaLog['type'],
+    description: string
+  ): { success: boolean; reseller?: PublicResellerAccount; message?: string } {
+    const r = this.findResellerById(resellerId);
+    if (!r) return { success: false, message: 'حساب نمایندگی یافت نشد.' };
+    const nextTotal = Number(((r.quotaTotalGB || 0) + deltaGB).toFixed(2));
+    if (nextTotal < (r.quotaUsedGB || 0)) {
+      return { success: false, message: 'حجم کل نماینده نمی‌تواند کمتر از حجم مصرف‌شده فعلی باشد.' };
+    }
+    r.quotaTotalGB = nextTotal;
+    r.updatedAt = Date.now();
+    const balanceAfter = Math.max(0, Number((r.quotaTotalGB - (r.quotaUsedGB || 0)).toFixed(2)));
+    this.addResellerQuotaLog({
+      resellerId: r.id,
+      resellerBrandName: r.brandName,
+      type,
+      deltaGB,
+      balanceAfterGB: balanceAfter,
+      description,
+    });
+    this.saveToDisk();
+    return { success: true, reseller: this.toPublicReseller(r) };
+  }
+
+  consumeResellerQuota(
+    resellerId: string,
+    trafficGB: number,
+    userEmail: string,
+    planName: string
+  ): { success: boolean; reseller?: PublicResellerAccount; message?: string } {
+    const r = this.findResellerById(resellerId);
+    if (!r) return { success: false, message: 'حساب نمایندگی یافت نشد.' };
+    const rem = Math.max(0, Number(((r.quotaTotalGB || 0) - (r.quotaUsedGB || 0)).toFixed(2)));
+    if (rem < trafficGB) {
+      return { success: false, message: 'حجم باقی‌مانده نمایندگی کافی نیست.' };
+    }
+    r.quotaUsedGB = Number(((r.quotaUsedGB || 0) + trafficGB).toFixed(2));
+    r.updatedAt = Date.now();
+    const balanceAfter = Math.max(0, Number((r.quotaTotalGB - r.quotaUsedGB).toFixed(2)));
+    this.addResellerQuotaLog({
+      resellerId: r.id,
+      resellerBrandName: r.brandName,
+      type: 'user_purchase',
+      deltaGB: -trafficGB,
+      balanceAfterGB: balanceAfter,
+      description: `فروش اشتراک «${planName}» به کاربر ${userEmail}`,
+    });
+    this.saveToDisk();
+    return { success: true, reseller: this.toPublicReseller(r) };
+  }
+
+  getResellerQuotaPackages(): ResellerQuotaPackage[] {
+    if (!Array.isArray(this.data.settings.resellerQuotaPackages) || this.data.settings.resellerQuotaPackages.length === 0) {
+      this.data.settings.resellerQuotaPackages = [...DEFAULT_RESELLER_QUOTA_PACKAGES];
+    }
+    return this.data.settings.resellerQuotaPackages;
+  }
+
+  setResellerQuotaPackages(packages: ResellerQuotaPackage[], defaultPricePerGB?: number) {
+    this.data.settings.resellerQuotaPackages = packages;
+    if (defaultPricePerGB !== undefined && Number.isFinite(defaultPricePerGB)) {
+      this.data.settings.resellerDefaultPricePerGB = Math.max(0, Number(defaultPricePerGB));
+    }
+    this.saveToDisk();
+  }
+
+  createResellerQuotaOrder(order: ResellerQuotaOrder): ResellerQuotaOrder {
+    if (!this.data.resellerQuotaOrders) this.data.resellerQuotaOrders = {};
+    this.data.resellerQuotaOrders[order.id] = order;
+    this.saveToDisk();
+    return order;
+  }
+
+  getAllResellerQuotaOrders(): ResellerQuotaOrder[] {
+    if (!this.data.resellerQuotaOrders) return [];
+    return Object.values(this.data.resellerQuotaOrders).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  getResellerQuotaOrders(resellerId: string): ResellerQuotaOrder[] {
+    return this.getAllResellerQuotaOrders().filter((o) => o.resellerId === resellerId);
+  }
+
+  approveResellerQuotaOrder(orderId: string): {
+    success: boolean;
+    order?: ResellerQuotaOrder;
+    reseller?: PublicResellerAccount;
+    message: string;
+  } {
+    const order = this.data.resellerQuotaOrders?.[orderId];
+    if (!order) return { success: false, message: 'سفارش حجم نمایندگی یافت نشد.' };
+    if (order.status === 'approved') {
+      return { success: true, order, message: 'این سفارش قبلاً تایید شده است.' };
+    }
+    const adj = this.adjustResellerQuota(
+      order.resellerId,
+      order.trafficGB,
+      'order_approved',
+      `تایید خرید عمده ${order.trafficGB} GB (سفارش ${order.id})`
+    );
+    if (!adj.success) {
+      return { success: false, message: adj.message || 'خطا در شارژ سهمیه نماینده' };
+    }
+    order.status = 'approved';
+    order.reviewedAt = Date.now();
+    this.saveToDisk();
+    return {
+      success: true,
+      order,
+      reseller: adj.reseller,
+      message: `سفارش تایید شد و ${order.trafficGB} گیگابایت به سهمیه «${order.resellerBrandName}» اضافه گردید.`,
+    };
+  }
+
+  rejectResellerQuotaOrder(
+    orderId: string,
+    rejectionReason?: string
+  ): { success: boolean; order?: ResellerQuotaOrder; message: string } {
+    const order = this.data.resellerQuotaOrders?.[orderId];
+    if (!order) return { success: false, message: 'سفارش یافت نشد.' };
+    if (order.status === 'approved') {
+      return { success: false, message: 'امکان رد سفارش تاییدشده وجود ندارد.' };
+    }
+    order.status = 'rejected';
+    order.rejectionReason = rejectionReason || 'پرداخت تایید نشد.';
+    order.reviewedAt = Date.now();
+    this.saveToDisk();
+    return { success: true, order, message: 'سفارش خرید حجم رد شد.' };
   }
 }
 

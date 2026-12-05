@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, UserPlus, RefreshCw, Loader2, AlertCircle } from 'lucide-react';
 import { SanaeiClient, SanaeiInbound, SanaeiPanelProfile } from '../types/sanaei';
 import { generateSubId, generateUuid } from '../utils/sanaeiHelpers';
+import { authFetch } from '../utils/authFetch';
 
 interface AddClientModalProps {
   isOpen: boolean;
@@ -61,15 +62,16 @@ export const AddClientModal: React.FC<AddClientModalProps> = ({
     if (activeProfile.mode === 'live') {
       setIsSubmitting(true);
       try {
-        const res = await fetch('/api/sanaei/add-client', {
+        const res = await authFetch('/api/sanaei/add-client', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             connection: {
               panelUrl: activeProfile.panelUrl,
               webBasePath: activeProfile.webBasePath,
-              username: activeProfile.username,
+              username: activeProfile.username === 'api-token' ? '' : activeProfile.username,
               password: activeProfile.password,
+              apiToken: activeProfile.apiToken,
               twoFactorCode: activeProfile.twoFactorCode,
               sessionCookie: activeProfile.sessionCookie,
               allowInsecure: activeProfile.allowInsecure,

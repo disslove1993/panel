@@ -16,25 +16,121 @@ export function registerSanaeiEngine(engine: SanaeiBridgeEngine) {
   sanaeiEngineRef = engine;
 }
 
-export async function getActiveSanaeiInbounds(): Promise<any[]> {
-  if (!sanaeiEngineRef) return [];
-  const settings = bridgeStore.getSettings();
-  if (!settings.sanaeiPanelUrl || !settings.sanaeiPanelUrl.trim()) {
-    return [];
+export interface SanaeiInboundsFetchResult {
+  inbounds: any[];
+  configured: boolean;
+  connected: boolean;
+  fromCache: boolean;
+  errorMessage: string;
+  panelUrl: string;
+}
+
+export function filterInboundsForReseller(inbounds: any[], allowedInboundIds?: number[]): any[] {
+  if (!Array.isArray(inbounds)) return [];
+  if (Array.isArray(allowedInboundIds) && allowedInboundIds.length > 0) {
+    const allowed = new Set(allowedInboundIds.map((n) => Number(n)));
+    return inbounds.filter((i) => allowed.has(Number(i.id)));
   }
+  return inbounds;
+}
+
+async function authenticateFromSettings(settings = bridgeStore.getSettings()): Promise<any> {
+  if (!sanaeiEngineRef) {
+    throw new Error('موتور ارتباط با پنل ثنایی در سرور آماده نیست.');
+  }
+  const baseConn = {
+    panelUrl: settings.sanaeiPanelUrl,
+    webBasePath: settings.sanaeiWebBasePath || '/',
+    username: settings.sanaeiUsername || '',
+    password: settings.sanaeiPassword || '',
+    apiToken: settings.sanaeiApiToken || '',
+    twoFactorCode: settings.sanaeiTwoFactorCode || '',
+    sessionCookie: settings.sanaeiSessionCookie || '',
+    allowInsecure: settings.allowInsecure ?? true,
+  };
+
   try {
-    const session = await sanaeiEngineRef.authenticatePanel({
-      panelUrl: settings.sanaeiPanelUrl,
-      webBasePath: settings.sanaeiWebBasePath,
-      username: settings.sanaeiUsername,
-      password: settings.sanaeiPassword,
-      allowInsecure: settings.allowInsecure,
-    });
-    return await sanaeiEngineRef.fetchInboundsFromPanel(session, settings.allowInsecure);
-  } catch (err) {
-    console.error('Error fetching inbounds for bridge:', err);
-    return [];
+    const session = await sanaeiEngineRef.authenticatePanel(baseConn);
+    if (session?.cookie && session.cookie !== settings.sanaeiSessionCookie) {
+      bridgeStore.updateSettings({ sanaeiSessionCookie: session.cookie });
+    }
+    return session;
+  } catch (err: any) {
+    // If username/password (e.g. 2FA expired) failed but we still have a valid sessionCookie, try cookie fallback
+    if (settings.sanaeiSessionCookie && settings.sanaeiSessionCookie.trim() && (settings.sanaeiUsername || settings.sanaeiPassword)) {
+      const fallbackSession = await sanaeiEngineRef.authenticatePanel({
+        panelUrl: settings.sanaeiPanelUrl,
+        webBasePath: settings.sanaeiWebBasePath || '/',
+        sessionCookie: settings.sanaeiSessionCookie.trim(),
+        allowInsecure: settings.allowInsecure ?? true,
+      });
+      return fallbackSession;
+    }
+    throw err;
   }
+}
+
+export async function getActiveSanaeiInboundsDetailed(): Promise<SanaeiInboundsFetchResult> {
+  const settings = bridgeStore.getSettings();
+  const panelUrl = (settings.sanaeiPanelUrl || '').trim();
+  const cached = Array.isArray(settings.sanaeiCachedInbounds) ? settings.sanaeiCachedInbounds : [];
+
+  if (!sanaeiEngineRef) {
+    return {
+      inbounds: cached,
+      configured: Boolean(panelUrl),
+      connected: false,
+      fromCache: cached.length > 0,
+      errorMessage: 'موتور ثنایی در سرور ثبت نشده است.',
+      panelUrl,
+    };
+  }
+
+  if (!panelUrl) {
+    return {
+      inbounds: [],
+      configured: false,
+      connected: false,
+      fromCache: false,
+      errorMessage: 'مدیر اصلی هنوز پنل ثنایی (3X-UI) را به سرور متصل نکرده است.',
+      panelUrl: '',
+    };
+  }
+
+  try {
+    const session = await authenticateFromSettings(settings);
+    const inbounds = await sanaeiEngineRef.fetchInboundsFromPanel(session, settings.allowInsecure);
+    bridgeStore.updateSettings({
+      sanaeiCachedInbounds: Array.isArray(inbounds) ? inbounds : [],
+      sanaeiLastError: '',
+      sanaeiLastSyncAt: Date.now(),
+    });
+    return {
+      inbounds: Array.isArray(inbounds) ? inbounds : [],
+      configured: true,
+      connected: true,
+      fromCache: false,
+      errorMessage: '',
+      panelUrl,
+    };
+  } catch (err: any) {
+    const errorMessage = err?.message || 'خطا در دریافت این‌باندها از پنل ثنایی';
+    console.error('Error fetching inbounds for bridge:', err);
+    bridgeStore.updateSettings({ sanaeiLastError: errorMessage });
+    return {
+      inbounds: cached,
+      configured: true,
+      connected: false,
+      fromCache: cached.length > 0,
+      errorMessage,
+      panelUrl,
+    };
+  }
+}
+
+export async function getActiveSanaeiInbounds(): Promise<any[]> {
+  const detailed = await getActiveSanaeiInboundsDetailed();
+  return detailed.inbounds;
 }
 
 export async function provisionClientOnSanaei(params: {
@@ -60,13 +156,7 @@ export async function provisionClientOnSanaei(params: {
       'هنوز هیچ پنل ثنایی (3X-UI) به سیستم متصل نشده است. لطفاً ابتدا از بخش «اتصال پنل ثنایی جدید» مشخصات سرور ثنایی خود را وارد کنید.'
     );
   }
-  const session = await sanaeiEngineRef.authenticatePanel({
-    panelUrl: settings.sanaeiPanelUrl,
-    webBasePath: settings.sanaeiWebBasePath,
-    username: settings.sanaeiUsername,
-    password: settings.sanaeiPassword,
-    allowInsecure: settings.allowInsecure,
-  });
+  const session = await authenticateFromSettings(settings);
 
   const inbounds = await sanaeiEngineRef.fetchInboundsFromPanel(session, settings.allowInsecure);
   if (!inbounds || inbounds.length === 0) {
@@ -241,9 +331,9 @@ export async function provisionClientOnSanaei(params: {
     clientCreated = await tryAddClientToInbound(targetInbound, true);
   }
 
-  // Only fall back to other enabled inbounds if strictInbound is NOT set
+  // Only fall back to other enabled inbounds (within allowed list if any) if strictInbound is NOT set
   if (!clientCreated && !params.strictInbound) {
-    const fallbackInbounds = inbounds.filter(
+    const fallbackInbounds = candidateInbounds.filter(
       (i) => i.id !== targetInbound.id && i.enable && clientProtocols.includes(String(i.protocol || '').toLowerCase())
     );
     for (const altInb of fallbackInbounds) {
@@ -332,13 +422,7 @@ export async function deleteClientFromSanaei(params: {
   if (!settings.sanaeiPanelUrl || !settings.sanaeiPanelUrl.trim()) return;
 
   try {
-    const session = await sanaeiEngineRef.authenticatePanel({
-      panelUrl: settings.sanaeiPanelUrl,
-      webBasePath: settings.sanaeiWebBasePath,
-      username: settings.sanaeiUsername,
-      password: settings.sanaeiPassword,
-      allowInsecure: settings.allowInsecure,
-    });
+    const session = await authenticateFromSettings(settings);
 
     const endpoints = [
       `${session.fullBaseUrl}/panel/api/inbounds/${params.inboundId}/delClient/${params.clientUuid}`,
